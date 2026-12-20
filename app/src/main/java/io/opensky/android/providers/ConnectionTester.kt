@@ -1,5 +1,6 @@
 package io.opensky.android.providers
 
+import io.opensky.android.core.DiagnosticsLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -87,8 +88,8 @@ class ConnectionTester(
         key: String,
         overrideEndpoint: String? = null
     ) = withContext(Dispatchers.IO) {
-        ProviderCatalog.validateKeyForProvider(provider, key)
-        val cleanKey = key.trim()
+        val cleanKey = ProviderCatalog.sanitizeKeyInput(key)
+        ProviderCatalog.validateKeyForProvider(provider, cleanKey)
         val (defaultUrl, customHeader) = checkUrlAndHeader(provider, model)
         val url = overrideEndpoint ?: defaultUrl
 
@@ -112,36 +113,53 @@ class ConnectionTester(
 
         val response = try {
             client.newCall(builder.build()).execute()
-        } catch (_: Exception) {
-            throw ConnectionRefusedException(
-                "Couldn’t reach ${provider.serviceName}. Check your internet connection, then try again."
-            )
+        } catch (e: Exception) {
+            val msg = "Couldn’t reach ${provider.serviceName}. Check your internet connection, then try again."
+            DiagnosticsLog.record("CONNECT", "${provider.id} network error: ${e.javaClass.simpleName}")
+            throw ConnectionRefusedException(msg)
         }
 
         response.use { res ->
             val code = res.code
-            if (code == 401 || code == 403 || (customHeader != null && code == 400)) {
-                throw ConnectionRefusedException(
-                    "${provider.serviceName} didn’t accept this key. Copy the whole key and try again."
-                )
+            if (code in 200..299) return@use
+            val detail = extractSafeErrorDetail(res.body?.string(), cleanKey)
+            val suffix = if (detail.isNotEmpty()) " ($detail)" else ""
+            val message = when {
+                code == 401 || code == 403 ->
+                    "${provider.serviceName} rejected this key or permission [HTTP $code]$suffix."
+                code == 400 ->
+                    "${provider.serviceName} rejected the request [HTTP 400]$suffix."
+                code == 404 ->
+                    "This key can’t use model “$model” [HTTP 404]$suffix. Try Gemini 2.5 Flash or another model."
+                code == 402 || code == 429 ->
+                    "${provider.serviceName} accepted the key, but your account hit credit/rate limits [HTTP $code]$suffix."
+                code >= 500 ->
+                    "${provider.serviceName} isn’t answering right now [HTTP $code]. Try again soon."
+                else ->
+                    "${provider.serviceName} returned HTTP $code$suffix. Check key access or try another model."
             }
-            if (code == 404) {
-                throw ConnectionRefusedException("This key can’t use that model. Choose another one.")
-            }
-            if (code == 402 || code == 429) {
-                throw ConnectionRefusedException(
-                    "${provider.serviceName} accepted the key, but the account is out of credit or over its limit."
-                )
-            }
-            if (code >= 500) {
-                throw ConnectionRefusedException("${provider.serviceName} isn’t answering. Try again soon.")
-            }
-            if (code !in 200..299) {
-                throw ConnectionRefusedException(
-                    "${provider.serviceName} didn’t accept the request. Check your access or try again."
-                )
-            }
+            DiagnosticsLog.record("CONNECT", "${provider.id} HTTP $code for $model$suffix")
+            throw ConnectionRefusedException(message)
         }
+    }
+
+    private fun extractSafeErrorDetail(rawBody: String?, secretKey: String): String {
+        if (rawBody.isNullOrBlank()) return ""
+        val extracted = try {
+            val root = JSONObject(rawBody)
+            when (val err = root.opt("error")) {
+                is JSONObject -> err.optString("message").ifBlank { err.optString("status") }
+                is String -> err
+                else -> root.optString("message")
+            }
+        } catch (_: Exception) {
+            ""
+        }.replace(Regex("[\\r\\n\\t]+"), " ").trim()
+        if (extracted.isEmpty()) return ""
+        var safe = extracted
+        if (secretKey.length >= 6) safe = safe.replace(secretKey, "[REDACTED]")
+        safe = safe.replace(Regex("(AIza|AQ\\.|sk-|vck[_-])[A-Za-z0-9._-]+"), "[REDACTED]")
+        return safe.take(160)
     }
 
     suspend fun inspectServer(

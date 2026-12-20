@@ -38,8 +38,8 @@ class AiSettingsScreen(
     private val onNotice: (String, String) -> Unit
 ) {
     private val apiProviders = listOf(
-        ProviderId.GOOGLE_LIVE,
         ProviderId.GOOGLE,
+        ProviderId.GOOGLE_LIVE,
         ProviderId.OPENAI,
         ProviderId.OPENAI_REALTIME,
         ProviderId.OPENROUTER,
@@ -88,7 +88,7 @@ class AiSettingsScreen(
         val hintLabel = UiKit.caption(context, context.getString(R.string.ai_key_lead), DesignTokens.Color.ICE)
         keyCard.addView(hintLabel)
 
-        var selectedProvider = if (cfg.provider in apiProviders) cfg.provider else ProviderId.GOOGLE_LIVE
+        var selectedProvider = if (cfg.provider in apiProviders) cfg.provider else ProviderId.GOOGLE
         val providerLabels = apiProviders.map { p ->
             val savedTag = if (engine.vault.hasKey(p)) " ✓" else ""
             "${p.serviceName} (${p.defaultModel})$savedTag"
@@ -185,7 +185,7 @@ class AiSettingsScreen(
 
         lateinit var verifyBtn: Button
         verifyBtn = UiKit.primaryButton(context, context.getString(R.string.ai_verify_save)) {
-            val enteredKey = keyInput.text.toString().trim()
+            val enteredKey = ProviderCatalog.sanitizeKeyInput(keyInput.text.toString())
             val model = modelInput.text.toString().trim().ifEmpty { selectedProvider.defaultModel }
             if (enteredKey.isNotEmpty() &&
                 ProviderCatalog.recognizeApiKey(enteredKey) is KeyRecognition.Ambiguous &&
@@ -246,6 +246,11 @@ class AiSettingsScreen(
             if (u.isEmpty()) {
                 srvStatus.setTextColor(DesignTokens.Color.WARN)
                 srvStatus.text = context.getString(R.string.ai_server_url_hint)
+                return@accentButton
+            }
+            if (io.opensky.android.providers.GatewayUrlValidator.looksLikeApiKey(u)) {
+                srvStatus.setTextColor(DesignTokens.Color.WARN)
+                srvStatus.text = "That looks like an API key, not a server address. Paste it in the API key card above."
                 return@accentButton
             }
             probeBtn.isEnabled = false; probeBtn.alpha = 0.55f

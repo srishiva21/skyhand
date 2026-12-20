@@ -39,6 +39,15 @@ class ProvidersAndVaultTest {
         assertFalse(GatewayUrlValidator.isOpenLanHttp("http://127.0.0.1:11434/v1"))
         assertEquals("/openai/v1/chat/completions", GatewayUrlValidator.chatCompletionsPath("https://myres.openai.azure.com"))
 
+        // Rejects API keys pasted into the URL field with a friendly message
+        var keyErr = ""
+        try {
+            GatewayUrlValidator.normalizeBaseUrl("AIzaSyFakeTestKey123456789")
+        } catch (e: IllegalArgumentException) {
+            keyErr = e.message.orEmpty()
+        }
+        assertTrue("Expected friendly API key guidance, got: $keyErr", keyErr.contains("API key", ignoreCase = true))
+
         // Rejects cleartext HTTP outside loopback (aligned with network_security_config.xml), credentials, queries, fragments
         val bad = listOf(
             "http://example.com/v1",
@@ -91,8 +100,12 @@ class ProvidersAndVaultTest {
     @Test
     fun providerCatalogRecognizesKeysAndBlocksCrossProviderMismatch() {
         assertEquals(
-            KeyRecognition.Matched("Google", ProviderId.GOOGLE_LIVE),
+            KeyRecognition.Matched("Google", ProviderId.GOOGLE),
             ProviderCatalog.recognizeApiKey("AIzaSyFakeTestKey123456789")
+        )
+        assertEquals(
+            KeyRecognition.Matched("Google", ProviderId.GOOGLE),
+            ProviderCatalog.recognizeApiKey("\u200BAIzaSyFakeTestKey123456789\uFEFF")
         )
         assertEquals(
             KeyRecognition.Matched("OpenRouter", ProviderId.OPENROUTER),
@@ -166,9 +179,9 @@ class ProvidersAndVaultTest {
             val req = server.takeRequest()
             assertEquals("AIzaSyValidTestKey12345", req.getHeader("x-goog-api-key"))
 
-            // 2. Key check refuses HTTP 401 cleanly
-            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"bad key"}"""))
-            var refused = false
+            // 2. Key check refuses HTTP 401 cleanly with status + redacted error detail
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"bad key sk-proj-badkey12345"}}"""))
+            var refusedMsg = ""
             try {
                 tester.checkKey(
                     ProviderId.OPENAI,
@@ -177,9 +190,25 @@ class ProvidersAndVaultTest {
                     overrideEndpoint = server.url("/v1/models/gpt-4.1-mini").toString()
                 )
             } catch (e: ConnectionRefusedException) {
-                refused = e.message?.contains("didn’t accept") == true
+                refusedMsg = e.message.orEmpty()
             }
-            assertTrue(refused)
+            assertTrue("Expected HTTP 401 detail, got: $refusedMsg", refusedMsg.contains("HTTP 401") && refusedMsg.contains("rejected"))
+            assertFalse("Error message must redact API keys!", refusedMsg.contains("badkey12345"))
+
+            // 2b. HTTP 404 points users toward Gemini 2.5 Flash
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":{"message":"models/bad-model is not found"}}"""))
+            var notFoundMsg = ""
+            try {
+                tester.checkKey(
+                    ProviderId.GOOGLE_LIVE,
+                    "bad-model",
+                    "AIzaSyValidTestKey12345",
+                    overrideEndpoint = server.url("/v1beta/models/bad-model").toString()
+                )
+            } catch (e: ConnectionRefusedException) {
+                notFoundMsg = e.message.orEmpty()
+            }
+            assertTrue("Expected HTTP 404 model hint, got: $notFoundMsg", notFoundMsg.contains("HTTP 404") && notFoundMsg.contains("Gemini 2.5 Flash"))
 
             // 3. inspectServer lists /models and probes vision with red/blue test picture
             server.enqueue(

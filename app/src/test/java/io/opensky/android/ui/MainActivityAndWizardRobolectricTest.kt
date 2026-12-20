@@ -68,13 +68,24 @@ class MainActivityAndWizardRobolectricTest {
         assertNotNull("Mic step should allow skipping to typing", skipMic)
         skipMic!!.performClick()
 
-        // Step 2: 3-card AI mode selector -> tap "Use my cloud API key"
+        // Step 2: 3-card AI mode selector — NO input panel expanded until chosen
+        val visibleInputsBeforeChoice = findAllViews(root).filterIsInstance<EditText>()
+            .filter { it.visibility == View.VISIBLE && (it.parent as? View)?.visibility == View.VISIBLE }
+        assertEquals("AI step must keep panels collapsed until a card is tapped", 0, visibleInputsBeforeChoice.size)
+
         val cloudCard = findButtonContaining(root, "API key")
         assertNotNull("AI step must show cloud API key option", cloudCard)
         cloudCard!!.performClick()
 
         val passwordInput = findAllViews(root).filterIsInstance<EditText>()
             .first { it.visibility == View.VISIBLE && it.hint?.toString()?.contains("API key", ignoreCase = true) == true }
+        passwordInput.setText("AIzaSyFakeTestGoogleKey123456")
+        val flashBtn = findButtonContaining(root, "Flash")
+        val liveBtn = findButtonContaining(root, "Live Audio")
+        assertNotNull("Google key must offer Flash (Recommended)", flashBtn)
+        assertNotNull("Google key must offer Live Audio", liveBtn)
+        assertEquals(View.VISIBLE, (flashBtn!!.parent as View).visibility)
+
         passwordInput.setText("sk-1234567890ambiguouskey")
 
         // Ambiguous chooser buttons (OpenAI & DeepSeek) must now be visible!

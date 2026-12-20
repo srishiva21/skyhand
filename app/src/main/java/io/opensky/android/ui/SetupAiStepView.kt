@@ -43,7 +43,7 @@ class SetupAiStepView(
 
         val serverPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            visibility = View.VISIBLE
+            visibility = View.GONE
         }
         val keyPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -51,7 +51,7 @@ class SetupAiStepView(
         }
         val statusMsg = UiKit.caption(context, "", DesignTokens.Color.WARN)
 
-        // 3 clear mode cards
+        // 3 clear mode cards — none expanded until chosen so users don't paste keys into the URL field
         card.addView(UiKit.secondaryButton(context, context.getString(R.string.setup_ai_card_ollama)) {
             serverPanel.visibility = View.VISIBLE
             keyPanel.visibility = View.GONE
@@ -69,7 +69,11 @@ class SetupAiStepView(
         })
 
         card.addView(UiKit.divider(context))
-        populateServerPanel(serverPanel, statusMsg)
+        populateServerPanel(serverPanel, statusMsg) {
+            serverPanel.visibility = View.GONE
+            keyPanel.visibility = View.VISIBLE
+            statusMsg.text = ""
+        }
         populateKeyPanel(keyPanel, statusMsg)
 
         card.addView(serverPanel)
@@ -79,11 +83,25 @@ class SetupAiStepView(
         return card
     }
 
-    private fun populateServerPanel(panel: LinearLayout, statusMsg: android.widget.TextView) {
+    private fun populateServerPanel(
+        panel: LinearLayout,
+        statusMsg: android.widget.TextView,
+        onSwitchToKey: () -> Unit
+    ) {
         panel.addView(UiKit.caption(context, context.getString(R.string.ai_server_title), DesignTokens.Color.TEXT))
+        panel.addView(
+            UiKit.caption(
+                context,
+                "Only use this if you run Ollama, LM Studio, or vLLM on your own PC/server (no API key needed). Don’t have a server? Tap “Use my cloud API key” or “Offline commands only” above.",
+                DesignTokens.Color.TEXT_2
+            ).apply { setPaddingRelative(0, context.dp(2), 0, context.dp(6)) }
+        )
         val serverUrlInput = UiKit.inputField(context, context.getString(R.string.ai_server_url_hint))
         val serverKeyInput = UiKit.inputField(context, context.getString(R.string.ai_server_key_hint), isPassword = true)
         panel.addView(serverUrlInput)
+        panel.addView(UiKit.secondaryButton(context, "Use local address: http://127.0.0.1:11434/v1") {
+            serverUrlInput.setText("http://127.0.0.1:11434/v1")
+        })
         panel.addView(serverKeyInput)
 
         lateinit var inspectBtn: Button
@@ -93,6 +111,12 @@ class SetupAiStepView(
             if (url.isEmpty()) {
                 statusMsg.setTextColor(DesignTokens.Color.WARN)
                 statusMsg.text = context.getString(R.string.ai_server_url_hint)
+                return@primaryButton
+            }
+            if (io.opensky.android.providers.GatewayUrlValidator.looksLikeApiKey(url)) {
+                statusMsg.setTextColor(DesignTokens.Color.WARN)
+                statusMsg.text = "That looks like an API key, not a server URL. Switching to “Use my cloud API key”."
+                onSwitchToKey()
                 return@primaryButton
             }
             inspectBtn.isEnabled = false
@@ -165,6 +189,41 @@ class SetupAiStepView(
         ambiguousRow.addView(openAiBtn)
         ambiguousRow.addView(deepSeekBtn)
 
+        val googleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = context.dp(6) }
+        }
+        lateinit var geminiFlashBtn: Button
+        lateinit var geminiLiveBtn: Button
+        fun refreshGoogleChoice() {
+            geminiFlashBtn.text = if (detectedProvider == ProviderId.GOOGLE) "✅ Flash (Rec.)" else "○ Flash"
+            geminiLiveBtn.text = if (detectedProvider == ProviderId.GOOGLE_LIVE) "✅ Live Audio" else "○ Live Audio"
+        }
+        geminiFlashBtn = UiKit.secondaryButton(context, "✅ Flash (Rec.)") {
+            detectedProvider = ProviderId.GOOGLE
+            detectedLabel.setTextColor(DesignTokens.Color.OK)
+            detectedLabel.text = "Google · ${ProviderId.GOOGLE.defaultModel} (voice stays on phone)"
+            refreshGoogleChoice()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.dp(6)
+            }
+        }
+        geminiLiveBtn = UiKit.secondaryButton(context, "○ Live Audio") {
+            detectedProvider = ProviderId.GOOGLE_LIVE
+            detectedLabel.setTextColor(DesignTokens.Color.OK)
+            detectedLabel.text = "Google · ${ProviderId.GOOGLE_LIVE.defaultModel}"
+            refreshGoogleChoice()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        googleRow.addView(geminiFlashBtn)
+        googleRow.addView(geminiLiveBtn)
+
         keyInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -173,12 +232,24 @@ class SetupAiStepView(
                     is KeyRecognition.Matched -> {
                         isAmbiguousKey = false
                         ambiguousRow.visibility = View.GONE
-                        detectedProvider = rec.defaultProvider
+                        val isGoogle = rec.defaultProvider == ProviderId.GOOGLE
+                        if (isGoogle) {
+                            if (detectedProvider != ProviderId.GOOGLE && detectedProvider != ProviderId.GOOGLE_LIVE) {
+                                detectedProvider = ProviderId.GOOGLE
+                            }
+                            googleRow.visibility = View.VISIBLE
+                            refreshGoogleChoice()
+                        } else {
+                            googleRow.visibility = View.GONE
+                            detectedProvider = rec.defaultProvider
+                        }
                         detectedLabel.setTextColor(DesignTokens.Color.OK)
-                        detectedLabel.text = "${rec.service} · ${rec.defaultProvider.defaultModel}"
+                        val active = detectedProvider ?: rec.defaultProvider
+                        detectedLabel.text = "${rec.service} · ${active.defaultModel}"
                     }
                     is KeyRecognition.Ambiguous -> {
                         isAmbiguousKey = true
+                        googleRow.visibility = View.GONE
                         if (detectedProvider != ProviderId.OPENAI && detectedProvider != ProviderId.DEEPSEEK) {
                             detectedProvider = null
                         }
@@ -188,12 +259,12 @@ class SetupAiStepView(
                         detectedLabel.text = "Starts with sk- — choose OpenAI or DeepSeek below."
                     }
                     KeyRecognition.Unknown -> {
-                        isAmbiguousKey = false; ambiguousRow.visibility = View.GONE; detectedProvider = null
+                        isAmbiguousKey = false; googleRow.visibility = View.GONE; ambiguousRow.visibility = View.GONE; detectedProvider = null
                         detectedLabel.setTextColor(DesignTokens.Color.WARN)
                         detectedLabel.text = "Key format not recognized."
                     }
                     KeyRecognition.TooShort -> {
-                        isAmbiguousKey = false; ambiguousRow.visibility = View.GONE; detectedProvider = null
+                        isAmbiguousKey = false; googleRow.visibility = View.GONE; ambiguousRow.visibility = View.GONE; detectedProvider = null
                         detectedLabel.setTextColor(DesignTokens.Color.TEXT_2)
                         detectedLabel.text = context.getString(R.string.ai_key_lead)
                     }
@@ -203,11 +274,12 @@ class SetupAiStepView(
 
         panel.addView(detectedLabel)
         panel.addView(keyInput)
+        panel.addView(googleRow)
         panel.addView(ambiguousRow)
 
         lateinit var verifyBtn: Button
         verifyBtn = UiKit.primaryButton(context, context.getString(R.string.ai_verify_save)) {
-            val rawKey = keyInput.text.toString().trim()
+            val rawKey = ProviderCatalog.sanitizeKeyInput(keyInput.text.toString())
             if (rawKey.isEmpty()) {
                 statusMsg.setTextColor(DesignTokens.Color.WARN)
                 statusMsg.text = context.getString(R.string.ai_key_hint)

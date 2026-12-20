@@ -36,25 +36,41 @@ object GatewayUrlValidator {
         return PRIVATE_IPV6_REGEX.containsMatchIn(h) || LOCAL_MDNS_REGEX.matches(h)
     }
 
+    fun looksLikeApiKey(value: String): Boolean {
+        val trimmed = ProviderCatalog.sanitizeKeyInput(value)
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return false
+        }
+        return when (ProviderCatalog.recognizeApiKey(trimmed)) {
+            is KeyRecognition.Matched, is KeyRecognition.Ambiguous -> true
+            else -> false
+        }
+    }
+
     fun normalizeBaseUrl(value: String?): String {
         val input = value?.trim().orEmpty()
+        if (looksLikeApiKey(input)) {
+            throw IllegalArgumentException(
+                "That looks like an API key, not a server address. Tap 'Use my cloud API key' and paste it there."
+            )
+        }
         if (input.isEmpty() || !SCHEME_REGEX.containsMatchIn(input) || Regex("[\\s\\\\?#]").containsMatchIn(input)) {
             throw IllegalArgumentException(
-                "Enter a base URL like https://gateway.example.com/v1 without credentials, a query or a fragment."
+                "Enter a server address starting with https:// or http://127.0.0.1 (for example: http://127.0.0.1:11434/v1). Remove spaces, ? or #."
             )
         }
         val uri = try {
             URI(input)
         } catch (_: Exception) {
             throw IllegalArgumentException(
-                "Enter a base URL like https://gateway.example.com/v1 without credentials, a query or a fragment."
+                "Enter a valid server address like https://your-server/v1 or http://127.0.0.1:11434/v1."
             )
         }
         val scheme = uri.scheme?.lowercase() ?: ""
         val host = uri.host ?: ""
         if (scheme !in setOf("http", "https") || host.isEmpty() || !uri.userInfo.isNullOrEmpty()) {
             throw IllegalArgumentException(
-                "Enter a base URL like https://gateway.example.com/v1 without credentials, a query or a fragment."
+                "Enter a server address like https://your-server/v1 without username:password@ inside the URL."
             )
         }
         if (scheme == "http" && !isLoopback(host)) {

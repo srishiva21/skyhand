@@ -89,12 +89,15 @@ object ProviderCatalog {
     private val TRUSTEDROUTER_KEY = Regex("^sk-tr-v1-")
     private val VALID_MODEL_ID = Regex("^[~a-zA-Z0-9._:/-]{1,160}$")
     private val VALID_CUSTOM_MODEL = Regex("^[^\\p{Cc}]{1,256}$")
+    private val INVISIBLE_CHARS = Regex("[\\u200B-\\u200D\\uFEFF]")
+
+    fun sanitizeKeyInput(raw: String): String = raw.replace(INVISIBLE_CHARS, "").trim()
 
     fun recognizeApiKey(raw: String): KeyRecognition {
-        val key = raw.trim()
+        val key = sanitizeKeyInput(raw)
         if (key.length <= 8) return KeyRecognition.TooShort
         return when {
-            GOOGLE_KEY.containsMatchIn(key) -> KeyRecognition.Matched("Google", ProviderId.GOOGLE_LIVE)
+            GOOGLE_KEY.containsMatchIn(key) -> KeyRecognition.Matched("Google", ProviderId.GOOGLE)
             OPENROUTER_KEY.containsMatchIn(key) -> KeyRecognition.Matched("OpenRouter", ProviderId.OPENROUTER)
             TRUSTEDROUTER_KEY.containsMatchIn(key) -> KeyRecognition.Matched("TrustedRouter", ProviderId.TRUSTEDROUTER)
             VERCEL_KEY.containsMatchIn(key) -> KeyRecognition.Matched("Vercel AI Gateway", ProviderId.VERCEL)
@@ -110,7 +113,7 @@ object ProviderCatalog {
      * AI-3: Reject obvious cross-provider API keys before saving or sending to the wrong company.
      */
     fun validateKeyForProvider(provider: ProviderId, rawKey: String) {
-        val key = rawKey.trim()
+        val key = sanitizeKeyInput(rawKey)
         if (key.isEmpty()) {
             if (provider != ProviderId.CUSTOM && provider != ProviderId.LOCAL_ONLY) {
                 throw IllegalArgumentException("Enter your ${provider.serviceName} API key.")
