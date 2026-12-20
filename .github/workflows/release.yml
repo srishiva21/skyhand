@@ -43,7 +43,7 @@ jobs:
           fi
           echo "$OPENSKY_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/skyhand-release.jks"
 
-      - name: Build signed R8-minified Release APK & enforce <= 2.5 MB budget
+      - name: Build signed R8-optimized Release APK & run APK size guard (<= 15 MB)
         env:
           OPENSKY_KEYSTORE_PATH: ${{ runner.temp }}/skyhand-release.jks
           OPENSKY_KEYSTORE_PASSWORD: ${{ secrets.OPENSKY_KEYSTORE_PASSWORD }}

@@ -1,8 +1,8 @@
-# How We Built a ~2.0 MB AI Phone Agent That Runs on a 2018 Android Phone
+# How We Built a Lightweight, Zero-Lag AI Phone Agent That Runs on a 2018 Android Phone
 
-Modern mobile AI apps routinely ship 120 MB binaries or download 2–4 GB quantized weights that turn mid-range phones into hand warmers. When building **Skyhand** (`io.skyhand.android`), we set the opposite constraint: **enforce a hard 2.5 MB APK ceiling in CI, support every phone back to Android 8.0 (API 26), and make everyday commands feel instantaneous.**
+Modern mobile AI apps routinely ship 120 MB binaries or download 2–4 GB quantized weights that turn mid-range phones into hand warmers. When building **Skyhand** (`io.skyhand.android`), we prioritized **raw runtime speed and universal compatibility back to Android 8.0 (API 26)** — keeping a generous 15 MB CI bloat guard so crisp assets never suffer while everyday commands stay instantaneous.
 
-Here are the four engineering decisions that got the release APK down to **~2.0 MB (`1.98 MiB`)**:
+Here are the four engineering decisions that keep Skyhand fast and tiny (~2.4–2.9 MB with crisp high-res icons):
 
 ## 1. Split the Workload: <1 ms Pure-Kotlin Fast-Path vs. Remote Vision
 90% of hands-free phone interactions—*"scroll down"*, *"a little more"*, *"open calculator"*, *"show numbers"*, *"click 3"*, *"set timer 5 minutes"*, *"flashlight on"*—don't need a 70-billion-parameter model. Skyhand matches these locally in **under 1 millisecond** with zero network calls. Only multi-step visual reasoning goes to your self-hosted Ollama server or cloud API key.

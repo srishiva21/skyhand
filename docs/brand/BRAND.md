@@ -19,5 +19,5 @@
 | `OK` / `WARN` / `STOP` | `#4CE0B3` / `#FFB84D` / `#FF6B7A` | Semantic status & approval risk badges |
 
 ## Assets
-- App / Vector Logo: [logo.svg](logo.svg)
+- App / Brand Logo (`512×512`): [logo.png](logo.png) *(legacy vector: [logo.svg](logo.svg))*
 - Social Card / README Banner (`1344×756`, 16:9): [banner.jpg](banner.jpg)

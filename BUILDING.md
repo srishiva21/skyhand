@@ -75,15 +75,19 @@ Set-Content -Path local.properties -Value "sdk.dir=C:\\Users\\YOUR_USER\\AppData
 # Installable Debug APK (ready to install right away)
 .\gradlew.bat assembleDebug --no-daemon
 
-# R8-minified Release APK (~2.0 MB, enforces <= 2.5 MB gate)
+# Fast, R8-optimized preview APK (v1/v2/v3 signed — installs directly & runs at full speed!)
+.\gradlew.bat assemblePreview --no-daemon
+
+# R8-optimized Release APK (enforces <= 15 MB bloat guard)
 .\gradlew.bat verifyApkSizeBudget --no-daemon
 ```
 
 ### Output locations
 | APK | Path | Size | Installable directly? |
 |---|---|---|---|
-| **Debug** | `app\build\outputs\apk\debug\app-debug.apk` | `~6.8 MB` | **Yes** (debug-signed) |
-| **Release (unsigned)** | `app\build\outputs\apk\release\app-release-unsigned.apk` | `~2.0 MB` | **No** — sign it in Section 6 first |
+| **Preview (Recommended)** | `app\build\outputs\apk\preview\app-preview.apk` | `~2.9 MB` | **Yes** (R8 + ArtProfile + v1/v2/v3 signed — full speed!) |
+| **Debug** | `app\build\outputs\apk\debug\app-debug.apk` | `~7.5 MB` | **Yes** (debug-signed, slower runtime) |
+| **Release (unsigned)** | `app\build\outputs\apk\release\app-release-unsigned.apk` | `~2.4 MB` | **No** — sign it in Section 6 first (unsigned APKs fail to parse!) |
 
 ---
 
@@ -103,8 +107,8 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
 # Linux default:
 # echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 
-# Build installable Debug APK & R8-minified Release APK (~2.0 MB)
-./gradlew assembleDebug verifyApkSizeBudget --no-daemon
+# Build installable fast Preview APK & R8 Release APK
+./gradlew assemblePreview assembleDebug verifyApkSizeBudget --no-daemon
 ```
 
 Outputs are at:
@@ -133,11 +137,11 @@ What each gate checks:
 - `testDebugUnitTest` — unit tests, 25-case prompt-injection corpus, and Robolectric UI tests.
 - `koverVerify` — line coverage `>= 60%` on core/safety/provider/command/RAG/design packages.
 - `lintDebug` — strict Android Lint (`abortOnError = true`).
-- `verifyApkSizeBudget` — builds R8-minified release APK and fails if it exceeds `2.5 MB`.
+- `verifyApkSizeBudget` — builds the R8-optimized release APK and fails if it exceeds `15 MB` (prevents accidental bloat without restricting crisp assets or speed optimizations).
 
 ---
 
-## 6. Build a Signed Release APK (`~2.0 MB`)
+## 6. Build a Signed Release APK
 
 Android refuses to install `app-release-unsigned.apk` directly. To produce a **signed** release APK you can share or publish:
 
@@ -175,7 +179,7 @@ export OPENSKY_KEY_PASSWORD="YOUR_KEY_PASSWORD"
 ./gradlew assembleRelease verifyApkSizeBudget --no-daemon
 ```
 
-Result: **`app/build/outputs/apk/release/app-release.apk`** (signed, R8-minified, `~2.0 MB`).
+Result: **`app/build/outputs/apk/release/app-release.apk`** (v1/v2/v3 signed, R8-optimized with ArtProfile).
 
 ### Step 3: Print its SHA-256 checksum
 ```powershell
@@ -246,7 +250,7 @@ On Android 13, 14, and 15, sideloaded APKs show *"Restricted setting"* on the Ac
    git tag v1.2.0
    git push origin v1.2.0
    ```
-   [`.github/workflows/release.yml`](.github/workflows/release.yml) automatically runs all tests/checks, builds and signs `Skyhand-v1.2.0-android.apk` (`~2.0 MB`), creates `SHA256SUMS`, attests provenance, and publishes the GitHub Release. *(Do not push a `v*` tag before adding the 4 secrets, or the workflow will fail.)*
+   [`.github/workflows/release.yml`](.github/workflows/release.yml) automatically runs all tests/checks, builds and signs `Skyhand-v1.2.0-android.apk`, creates `SHA256SUMS`, attests provenance, and publishes the GitHub Release. *(Do not push a `v*` tag before adding the 4 secrets, or the workflow will fail.)*
 
 ---
 
@@ -261,4 +265,4 @@ On Android 13, 14, and 15, sideloaded APKs show *"Restricted setting"* on the Ac
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | A build signed with a different key (debug vs release) is already installed. Uninstall Skyhand first, then reinstall. |
 | `Restricted setting` on Accessibility toggle | Open **Settings → Apps → Skyhand → ⋮ → Allow restricted settings** (Section 7). |
 | Gradle runs out of memory | Close heavy apps or set `org.gradle.jvmargs=-Xmx2g` in `gradle.properties`. |
-| `verifyApkSizeBudget` fails | Inspect what grew using `Build → Analyze APK` in Android Studio; keep dependencies minimal (budget is `2.5 MB`). |
+| `verifyApkSizeBudget` fails | Inspect what grew using `Build → Analyze APK` in Android Studio; guard limit is `15 MB` to prevent accidental bloat. |

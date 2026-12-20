@@ -13,7 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Enforced `>= 48dp` touch targets, haptic feedback, TalkBack `contentDescription`s, first-run pill tip, and **5 full UI translations** (English, Hindi, Spanish, Brazilian Portuguese, Indonesian).
 - **New-User 20-Task Safety Guard & 25-Case Prompt-Injection Corpus**: Prevents enabling *"Never ask"* before 20 tasks and verifies 25 adversarial injection/obfuscation payloads in CI.
 - **Battery Optimization**: Automatic 3-minute idle `WakeLock` and low-latency `WifiLock` release with instant re-acquisition on voice/task activity.
-- **Quality, Coverage & Release Gates**: Hexagonal ports (`UiController`, `ScreenSource`, `SystemLauncher`, `SpeechOutput`), CI `<= 400 LOC` file budget, Detekt static analysis, Robolectric UI tests, Kover `60%+` coverage gate, `<= 2.5 MB` R8 APK size gate, API 34 Emulator CI job, CodeQL security scanning, and GitHub Release build provenance attestation.
+- **Quality, Coverage & Release Gates**: Hexagonal ports (`UiController`, `ScreenSource`, `SystemLauncher`, `SpeechOutput`), CI `<= 400 LOC` file budget, Detekt static analysis, Robolectric UI tests, Kover `60%+` coverage gate, `<= 15 MB` APK bloat guard (fast-first R8 + ArtProfile), v1/v2/v3 APK signing, high-res multi-density launcher icons (`mdpi`–`xxxhdpi` + adaptive safe zone + crisp monochrome tile), fast `preview` build type, API 34 Emulator CI job, CodeQL security scanning, and GitHub Release build provenance attestation.
 - **Docs, Distribution & Launch Kit**: Complete `docs/` site, GitHub Pages landing page, Fastlane & F-Droid metadata, 4-device QA matrix, and community launch kit.
 
 ## [1.1.0] - 2026-12-20

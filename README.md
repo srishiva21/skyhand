@@ -5,7 +5,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4CE0B3?style=flat-square" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-66D7FF?style=flat-square" alt="Android 8.0+" />
-  <img src="https://img.shields.io/badge/Release%20APK-~2.0%20MB%20(R8)-F3F7FF?style=flat-square" alt="APK Size ~2.0 MB" />
+  <img src="https://img.shields.io/badge/Release%20APK-~2.5--3%20MB%20(R8%20%2B%20ArtProfile)-F3F7FF?style=flat-square" alt="Lightweight R8 APK" />
   <img src="https://img.shields.io/badge/UI%20Languages-EN%20%7C%20HI%20%7C%20ES%20%7C%20PT--BR%20%7C%20ID-1763E6?style=flat-square" alt="5 UI Languages" />
 </p>
 
@@ -15,7 +15,7 @@
 
 # Skyhand for Android
 
-**The ~2.0 MB open-source AI agent that operates your Android phone — any model, your own key or free local Ollama server, and nothing risky without your finger tap.**
+**The lightweight, fast-first open-source AI agent that operates your Android phone — any model, your own key or free local Ollama server, and nothing risky without your finger tap.**
 
 ---
 
@@ -35,7 +35,7 @@
 |---|---|---|---|
 | **Open Source** | ✅ Apache-2.0 *(MIT upstream credit)* | ❌ Proprietary | ✅ Open source |
 | **Choose any model / self-host Ollama** | ✅ 11 modes + Ollama | ❌ Vendor-locked | 🟡 Usually requires PC + ADB |
-| **Standalone consumer APK on Android 8+** | ✅ **~2.0 MB** | 🟡 Newer devices | ❌ Laptop Python environment |
+| **Standalone consumer APK on Android 8+** | ✅ **Fast & lightweight** *(no LLM bloat)* | 🟡 Newer devices | ❌ Laptop Python environment |
 | **Offline `<1 ms` local commands & Shortcuts** | ✅ Built in | 🟡 Limited | ❌ Cloud round-trip per step |
 | **Physical-tap payment & delete guard** | ✅ Separate surface | 🟡 Varies | ❌ None |
 
@@ -72,7 +72,7 @@ For the complete step-by-step guide (fresh setup, Windows/macOS/Linux, Android S
   chmod +x gradlew
   ./gradlew verifyFileLineBudget detekt testDebugUnitTest koverVerify lintDebug assembleDebug verifyApkSizeBudget --no-daemon
   ```
-- **Outputs**: `app/build/outputs/apk/debug/app-debug.apk` (installable right away) and `app/build/outputs/apk/release/app-release-unsigned.apk` (`~2.0 MB`, sign before installing — see [BUILDING.md](BUILDING.md#6-build-a-signed-release-apk-20-mb)).
+- **Outputs**: `app/build/outputs/apk/preview/app-preview.apk` (recommended — R8-optimized, fast, v1/v2/v3 signed, installable right away), `app/build/outputs/apk/debug/app-debug.apk`, and `app/build/outputs/apk/release/app-release-unsigned.apk` (sign with your own release key — see [BUILDING.md](BUILDING.md#6-build-a-signed-release-apk)).
 
 ---
 

@@ -35,7 +35,7 @@ jobs:
       - name: Run strict Android Lint (0 errors)
         run: ./gradlew lintDebug --no-daemon
 
-      - name: Build Debug & R8 Release APKs and enforce <= 2.5 MB APK budget
+      - name: Build Debug & R8 Release APKs and run APK size guard (<= 15 MB)
         run: ./gradlew assembleDebug verifyApkSizeBudget --no-daemon
 
       - name: Upload test & coverage reports

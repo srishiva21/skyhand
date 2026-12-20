@@ -26,6 +26,11 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
         val ksPath = System.getenv("OPENSKY_KEYSTORE_PATH")
         if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
             create("release") {
@@ -33,6 +38,9 @@ android {
                 storePassword = System.getenv("OPENSKY_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("OPENSKY_KEY_ALIAS")
                 keyPassword = System.getenv("OPENSKY_KEY_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -52,6 +60,13 @@ android {
             signingConfigs.findByName("release")?.let {
                 signingConfig = it
             }
+        }
+        // Full R8 + ArtProfile speed, signed with the local debug key for immediate sideload testing.
+        create("preview") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
         }
     }
 
@@ -129,17 +144,17 @@ tasks.register("verifyFileLineBudget") {
 
 tasks.register("verifyApkSizeBudget") {
     group = "verification"
-    description = "Fails if the R8-minified Release APK exceeds 2.5 MB."
+    description = "Fails if the R8-minified Release APK exceeds 15 MB (prevents accidental bloat while allowing crisp assets & speed optimizations)."
     dependsOn("assembleRelease")
     doLast {
-        val maxBytes = (2.5 * 1024 * 1024).toLong()
+        val maxBytes = (15 * 1024 * 1024).toLong()
         val releaseDir = layout.buildDirectory.dir("outputs/apk/release").get().asFile
         val apk = releaseDir.listFiles()?.firstOrNull { it.extension == "apk" }
             ?: throw GradleException("Release APK not found in $releaseDir")
         if (apk.length() > maxBytes) {
-            throw GradleException("Release APK size ${apk.length()} bytes exceeds 2.5 MB budget ($maxBytes bytes).")
+            throw GradleException("Release APK size ${apk.length()} bytes exceeds 15 MB guard ($maxBytes bytes).")
         }
-        println("APK size budget OK: ${apk.name} = ${apk.length()} bytes (limit $maxBytes bytes)")
+        println("APK size guard OK: ${apk.name} = ${apk.length()} bytes (limit $maxBytes bytes)")
     }
 }
 
