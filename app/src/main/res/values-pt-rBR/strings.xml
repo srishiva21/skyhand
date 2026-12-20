@@ -111,7 +111,10 @@
     <string name="mem_sc_save">Salvar atalho</string>
     <string name="mem_sc_save_last">Salvar meu último comando como atalho</string>
     <string name="mem_sc_empty">Nenhum atalho salvo ainda.</string>
-    <string name="mem_notes_title_fmt">Memória (%1$d seções salvas)</string>
+    <plurals name="mem_notes_title">
+        <item quantity="one">Memória (%1$d seção salva)</item>
+        <item quantity="other">Memória (%1$d seções salvas)</item>
+    </plurals>
     <string name="mem_notes_lead">Notas e arquivos privados guardados no celular para consulta rápida.</string>
     <string name="mem_note_title_hint">Título da nota (opcional)</string>
     <string name="mem_note_body_hint">Escreva uma nota ou preferência para lembrar…</string>

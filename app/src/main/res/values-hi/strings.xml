@@ -111,7 +111,10 @@
     <string name="mem_sc_save">शॉर्टकट सेव करें</string>
     <string name="mem_sc_save_last">मेरा पिछला कमांड शॉर्टकट के रूप में सेव करें</string>
     <string name="mem_sc_empty">अभी कोई शॉर्टकट सेव नहीं है।</string>
-    <string name="mem_notes_title_fmt">मेमोरी (%1$d सेव किए गए हिस्से)</string>
+    <plurals name="mem_notes_title">
+        <item quantity="one">मेमोरी (%1$d सेव किया गया हिस्सा)</item>
+        <item quantity="other">मेमोरी (%1$d सेव किए गए हिस्से)</item>
+    </plurals>
     <string name="mem_notes_lead">फ़ोन पर सुरक्षित निजी नोट्स और फ़ाइलें।</string>
     <string name="mem_note_title_hint">नोट शीर्षक (वैकल्पिक)</string>
     <string name="mem_note_body_hint">याद रखने के लिए कोई नोट या जानकारी लिखें…</string>

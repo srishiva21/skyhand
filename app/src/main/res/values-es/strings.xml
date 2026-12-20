@@ -111,7 +111,10 @@
     <string name="mem_sc_save">Guardar atajo</string>
     <string name="mem_sc_save_last">Guardar mi último comando como atajo</string>
     <string name="mem_sc_empty">Aún no hay atajos guardados.</string>
-    <string name="mem_notes_title_fmt">Memoria (%1$d secciones guardadas)</string>
+    <plurals name="mem_notes_title">
+        <item quantity="one">Memoria (%1$d sección guardada)</item>
+        <item quantity="other">Memoria (%1$d secciones guardadas)</item>
+    </plurals>
     <string name="mem_notes_lead">Notas y archivos privados guardados en tu teléfono para consulta rápida.</string>
     <string name="mem_note_title_hint">Título de la nota (opcional)</string>
     <string name="mem_note_body_hint">Escribe un dato o preferencia para recordar…</string>

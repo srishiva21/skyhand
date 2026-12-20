@@ -61,23 +61,23 @@ class SkyAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                val pkg = event.packageName?.toString()
-                if (!pkg.isNullOrBlank() && pkg != packageName) {
-                    lastEventPackage = pkg
-                    windowChanges.tryEmit(pkg)
-                }
+        val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()
+            if (!pkg.isNullOrBlank() && pkg != packageName) {
+                lastEventPackage = pkg
+                windowChanges.tryEmit(pkg)
             }
-            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START, AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                val now = SystemClock.elapsedRealtime()
-                val pkg = event.packageName?.toString()
-                val isOwnPkg = pkg == packageName || isApprovalOrOverlayActive()
-                if (now > suppressTouchUntilMs && !isOwnPkg) {
-                    if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || pkg != null) {
-                        lastUserTouchMs = now
-                        if (isAgentBusy()) onUserTouchTakeover?.invoke()
-                    }
+        } else if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START ||
+            type == AccessibilityEvent.TYPE_VIEW_CLICKED
+        ) {
+            val now = SystemClock.elapsedRealtime()
+            val pkg = event.packageName?.toString()
+            val isOwnPkg = pkg == packageName || isApprovalOrOverlayActive()
+            if (now > suppressTouchUntilMs && !isOwnPkg) {
+                if (type == AccessibilityEvent.TYPE_VIEW_CLICKED || pkg != null) {
+                    lastUserTouchMs = now
+                    if (isAgentBusy()) onUserTouchTakeover?.invoke()
                 }
             }
         }

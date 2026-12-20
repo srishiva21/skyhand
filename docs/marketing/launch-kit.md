@@ -6,7 +6,7 @@ Everything needed to record the launch media and publish across communities over
 
 ## 1. Locked Positioning & Messaging
 
-- **One-liner**: *The 1.9 MB open-source AI agent that operates your Android phone — any model, your key or your own Ollama server, and nothing risky without your tap.*
+- **One-liner**: *The ~2.0 MB open-source AI agent that operates your Android phone — any model, your key or your own Ollama server, and nothing risky without your tap.*
 - **Tagline**: *Any AI. Your phone. Your rules.*
 - **Three Core Pillars**:
   1. **Model Freedom**: Run 100% free & private on your own Ollama/LM Studio server, or bring your own key from Gemini, OpenAI, OpenRouter, DeepSeek, or Vercel.
@@ -25,7 +25,7 @@ Everything needed to record the launch media and publish across communities over
 | `0:04–0:12` | Pill waveform animates → YouTube launches → types query → results load | **Sees your screen. Acts across any app.** |
 | `0:12–0:17` | Say: *"Scroll down"* → instant scroll → *"Show numbers"* → badges `1..24` appear | **Local commands run in <1 ms — zero cloud.** |
 | `0:17–0:25` | Tap a *"Pay now"* checkout demo → separate amber/red Approval modal pops up; user says *"Allow"* (ignored!), then taps **Allow** with finger | **Payments & deletes ALWAYS require your real finger tap.** |
-| `0:25–0:30` | End card: Skyhand Night-Sky logo + `MIT Open Source · ~1.9 MB · Android 8+` + GitHub URL | **Any AI. Your phone. Your rules.** |
+| `0:25–0:30` | End card: Skyhand Night-Sky logo + `MIT Open Source · ~2.0 MB · Android 8+` + GitHub URL | **Any AI. Your phone. Your rules.** |
 
 ### 8 Required Screenshots (`fastlane/metadata/android/en-US/images/phoneScreenshots/`)
 1. `01-home-starters.png` — Home screen showing *"Who hears you"*, waveform, and 3 One-Tap Starters
@@ -42,12 +42,12 @@ Everything needed to record the launch media and publish across communities over
 ## 3. Ready-to-Post Community Launch Copy
 
 ### A. `r/LocalLLaMA` & `r/selfhosted` (Week 1 — Strongest Initial Audience)
-**Title**: `I built Skyhand: a 1.9 MB open-source Android agent that lets your local Ollama vision model operate your phone (with physical-tap payment guards)`
+**Title**: `I built Skyhand: a ~2.0 MB open-source Android agent that lets your local Ollama vision model operate your phone (with physical-tap payment guards)`
 
 **Body**:
 > Hey r/LocalLLaMA! Most "AI phone agents" either lock you into one cloud vendor, require a PC tethered over ADB running Python scripts, or try to cram a multi-GB model onto your phone until it throttles.
 >
-> **Skyhand** (`io.skyhand.android`, MIT licensed) is a standalone **1.9 MB** native Kotlin Android app (Android 8.0–15) that connects directly to your self-hosted **Ollama / LM Studio / vLLM** server over Tailscale HTTPS (or `adb reverse`)—plus 10 optional BYOK modes if you ever want cloud fallback.
+> **Skyhand** (`io.skyhand.android`, MIT licensed) is a standalone **~2.0 MB** native Kotlin Android app (Android 8.0–15) that connects directly to your self-hosted **Ollama / LM Studio / vLLM** server over Tailscale HTTPS (or `adb reverse`)—plus 10 optional BYOK modes if you ever want cloud fallback.
 >
 > **What makes it practical for daily use:**
 > - **<1 ms Offline Fast-Path**: Everyday commands (*"scroll down"*, *"open calculator"*, *"show numbers"*, *"set timer 5m"*, *"flashlight on"*) run 100% locally in pure Kotlin without waking up your GPU.
@@ -62,10 +62,10 @@ Everything needed to record the launch media and publish across communities over
 ---
 
 ### B. Hacker News (`Show HN` — Week 2 Main Launch)
-**Title**: `Show HN: Skyhand – 1.9MB open-source Android AI agent with tap-to-approve safety`
+**Title**: `Show HN: Skyhand – 2.0MB open-source Android AI agent with tap-to-approve safety`
 
 **First Comment**:
-> Hi HN! Skyhand is an MIT-licensed Android app (~1.9 MB R8 APK, `minSdk 26`) that operates Android apps via Accessibility + in-memory MediaProjection, using either your own local Ollama/vLLM server or your own API key (Gemini Live, OpenAI Realtime, OpenRouter, DeepSeek, Vercel).
+> Hi HN! Skyhand is an MIT-licensed Android app (~2.0 MB R8 APK, `minSdk 26`) that operates Android apps via Accessibility + in-memory MediaProjection, using either your own local Ollama/vLLM server or your own API key (Gemini Live, OpenAI Realtime, OpenRouter, DeepSeek, Vercel).
 >
 > Three engineering choices we cared most about:
 > 1. **No bundled LLMs or Compose bloat**: Pure Android Views + 6 dependencies keep cold start fast on 2018 2GB-RAM phones, while a `<1 ms` local parser handles common navigation/power-tools offline.
@@ -77,13 +77,13 @@ Everything needed to record the launch media and publish across communities over
 ---
 
 ### C. Product Hunt (Week 2)
-- **Tagline** (60 chars): `Open-source 1.9MB AI agent for any Android phone`
+- **Tagline** (60 chars): `Open-source ~2.0 MB AI agent for any Android phone`
 - **First Maker Comment**: Highlight *Bring your own key or free local Ollama*, *<1 ms offline commands*, *Tap-to-approve safety*, and *5 UI languages (EN, HI, ES, PT-BR, ID)*.
 
 ---
 
 ### D. X / Bluesky / LinkedIn Post (Attach 30s Video)
-> Meet **Skyhand** — a 1.9 MB open-source AI agent for Android.
+> Meet **Skyhand** — a ~2.0 MB open-source AI agent for Android.
 >
 > ⚡ `<1 ms` offline commands (scroll, number buttons, alarms, torch)
 > 🏠 Connect free local Ollama or any cloud AI key (Keystore encrypted)

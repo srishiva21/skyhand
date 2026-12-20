@@ -108,7 +108,9 @@ class MemoryScreen(
         val memCard = UiKit.card(context)
         val docs = engine.ragStore.listDocuments()
         val totalSections = docs.sumOf { it.chunkCount }
-        memCard.addView(UiKit.heading(context, context.getString(R.string.mem_notes_title_fmt, totalSections)))
+        memCard.addView(
+            UiKit.heading(context, context.resources.getQuantityString(R.plurals.mem_notes_title, totalSections, totalSections))
+        )
         memCard.addView(UiKit.caption(context, context.getString(R.string.mem_notes_lead)))
 
         val noteTitle = UiKit.inputField(context, context.getString(R.string.mem_note_title_hint))

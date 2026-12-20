@@ -111,7 +111,10 @@
     <string name="mem_sc_save">Save shortcut</string>
     <string name="mem_sc_save_last">Save my last command as a shortcut</string>
     <string name="mem_sc_empty">No shortcuts saved yet.</string>
-    <string name="mem_notes_title_fmt">Memory (%1$d saved sections)</string>
+    <plurals name="mem_notes_title">
+        <item quantity="one">Memory (%1$d saved section)</item>
+        <item quantity="other">Memory (%1$d saved sections)</item>
+    </plurals>
     <string name="mem_notes_lead">Private notes and text files stored on your phone for quick AI recall.</string>
     <string name="mem_note_title_hint">Note title (optional)</string>
     <string name="mem_note_body_hint">Write a note, snippet, or preference to remember…</string>

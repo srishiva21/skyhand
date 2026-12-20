@@ -111,7 +111,9 @@
     <string name="mem_sc_save">Simpan pintasan</string>
     <string name="mem_sc_save_last">Simpan perintah terakhir sebagai pintasan</string>
     <string name="mem_sc_empty">Belum ada pintasan tersimpan.</string>
-    <string name="mem_notes_title_fmt">Memori (%1$d bagian tersimpan)</string>
+    <plurals name="mem_notes_title">
+        <item quantity="other">Memori (%1$d bagian tersimpan)</item>
+    </plurals>
     <string name="mem_notes_lead">Catatan dan berkas teks pribadi di ponsel Anda untuk referensi AI.</string>
     <string name="mem_note_title_hint">Judul catatan (opsional)</string>
     <string name="mem_note_body_hint">Tulis catatan atau preferensi untuk diingat…</string>

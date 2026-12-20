@@ -1,6 +1,6 @@
 # Skyhand Architecture & Design Decisions
 
-Skyhand (`io.skyhand.android`) uses a **hexagonal (ports-and-adapters) architecture** enforced in CI so every production Kotlin file stays **<= 400 lines**, pure core logic achieves **60%+ unit test coverage** on the JVM without an emulator, and the R8-minified release APK stays **under 2.5 MB** (~1.9 MB).
+Skyhand (`io.skyhand.android`) uses a **hexagonal (ports-and-adapters) architecture** enforced in CI so every production Kotlin file stays **<= 400 lines**, pure core logic achieves **60%+ unit test coverage** on the JVM without an emulator, and the R8-minified release APK stays **under 2.5 MB** (~2.0 MB).
 
 ---
 
@@ -61,7 +61,7 @@ flowchart TD
 ### ADR-2: Zero On-Device LLM / Whisper Bundles
 - **Context**: Bundling a 1–3 GB quantized vision-language model or Whisper model causes thermal throttling, OOM kills, and multi-second UI freezes on mid-range and older Android phones.
 - **Decision**: Combine a **<1 ms pure-Kotlin local command & Shortcut engine** + Android's built-in `SpeechRecognizer` / `TextToSpeech` with **bring-your-own cloud or self-hosted LAN/HTTPS models** (Ollama, LM Studio, vLLM, Gemini, OpenAI, OpenRouter, DeepSeek, Vercel).
-- **Consequences**: Works smoothly on a 2018 phone, keeps the APK ~1.9 MB, and still gives users 100% free & private AI when paired with self-hosted Ollama.
+- **Consequences**: Works smoothly on a 2018 phone, keeps the APK ~2.0 MB, and still gives users 100% free & private AI when paired with self-hosted Ollama.
 
 ### ADR-3: Separate Window Surface & Physical-Tap Enforcement for Approvals
 - **Context**: An AI viewing untrusted web pages or chat messages is vulnerable to indirect prompt injection.

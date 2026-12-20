@@ -14,7 +14,7 @@ Repo: https://github.com/OWNER/skyhand.git
 
 Builds:
   - versionName: 1.2.0
-    versionCode: 12
+    versionCode: 10200
     commit: v1.2.0
     subdir: app
     gradle:
@@ -27,4 +27,4 @@ AntiFeatures:
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 CurrentVersion: 1.2.0
-CurrentVersionCode: 12
+CurrentVersionCode: 10200

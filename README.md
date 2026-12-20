@@ -5,13 +5,13 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4CE0B3?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-66D7FF?style=flat-square" alt="Android 8.0+" />
-  <img src="https://img.shields.io/badge/Release%20APK-~1.9%20MB%20(R8)-F3F7FF?style=flat-square" alt="APK Size ~1.9 MB" />
+  <img src="https://img.shields.io/badge/Release%20APK-~2.0%20MB%20(R8)-F3F7FF?style=flat-square" alt="APK Size ~2.0 MB" />
   <img src="https://img.shields.io/badge/UI%20Languages-EN%20%7C%20HI%20%7C%20ES%20%7C%20PT--BR%20%7C%20ID-1763E6?style=flat-square" alt="5 UI Languages" />
 </p>
 
 # Skyhand for Android
 
-**The ~1.9 MB open-source AI agent that operates your Android phone — any model, your own key or free local Ollama server, and nothing risky without your finger tap.**
+**The ~2.0 MB open-source AI agent that operates your Android phone — any model, your own key or free local Ollama server, and nothing risky without your finger tap.**
 
 ---
 
@@ -31,7 +31,7 @@
 |---|---|---|---|
 | **Open Source** | ✅ MIT | ❌ Proprietary | ✅ Open source |
 | **Choose any model / self-host Ollama** | ✅ 11 modes + Ollama | ❌ Vendor-locked | 🟡 Usually requires PC + ADB |
-| **Standalone consumer APK on Android 8+** | ✅ **~1.9 MB** | 🟡 Newer devices | ❌ Laptop Python environment |
+| **Standalone consumer APK on Android 8+** | ✅ **~2.0 MB** | 🟡 Newer devices | ❌ Laptop Python environment |
 | **Offline `<1 ms` local commands & Shortcuts** | ✅ Built in | 🟡 Limited | ❌ Cloud round-trip per step |
 | **Physical-tap payment & delete guard** | ✅ Separate surface | 🟡 Varies | ❌ None |
 

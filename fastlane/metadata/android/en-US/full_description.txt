@@ -1,4 +1,4 @@
-Skyhand is a lightweight (~1.9 MB), open-source AI agent that helps you operate any Android 8.0+ phone by voice or text while keeping you in complete control.
+Skyhand is a lightweight (~2.0 MB), open-source AI agent that helps you operate any Android 8.0+ phone by voice or text while keeping you in complete control.
 
 Highlights:
 • Instant Offline Commands (<1 ms): Scroll, open apps, navigate home/back/notifications, number every button on screen (1..48), control media, toggle flashlight, and set alarms or timers without internet.

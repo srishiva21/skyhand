@@ -35,6 +35,7 @@ import io.opensky.android.core.EngineUiState
 import io.opensky.android.core.OpenSkyEngine
 import io.opensky.android.core.OverlayBridge
 import io.opensky.android.core.VisualOverlayCommand
+import io.opensky.android.providers.ProviderId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -153,11 +154,19 @@ class SkyOverlayService : Service(), OverlayBridge {
     private fun isSessionActivelyWorking(st: EngineUiState): Boolean =
         st.micActive || st.mode == BarMode.WORKING || st.mode == BarMode.CONNECTING || st.mode == BarMode.ASKING
 
+    private fun needsWifiLock(): Boolean =
+        OpenSkyEngine.getInstance(applicationContext).configStore.get().provider != ProviderId.LOCAL_ONLY
+
     private fun updateLockPowerPolicy(st: EngineUiState) {
         if (isSessionActivelyWorking(st)) {
             idleLockReleaseJob?.cancel()
             idleLockReleaseJob = null
-            if (wakeLock?.isHeld != true || wifiLock?.isHeld != true) acquireLocksOnce()
+            val needWifi = needsWifiLock()
+            if (wakeLock?.isHeld != true || (needWifi && wifiLock?.isHeld != true)) {
+                acquireLocksOnce()
+            } else if (!needWifi && wifiLock?.isHeld == true) {
+                try { wifiLock?.release() } catch (_: Exception) {}
+            }
         } else if (idleLockReleaseJob == null) {
             idleLockReleaseJob = serviceScope.launch {
                 delay(IDLE_LOCK_RELEASE_MS)
@@ -178,6 +187,10 @@ class SkyOverlayService : Service(), OverlayBridge {
             }
             wakeLock?.acquire(60 * 60 * 1000L)
         } catch (_: Exception) {}
+        if (!needsWifiLock()) {
+            try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
+            return
+        }
         try {
             if (wifiLock?.isHeld != true) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager

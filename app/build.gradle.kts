@@ -5,7 +5,7 @@ plugins {
     id("io.gitlab.arturbosch.detekt")
 }
 
-val ciVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 12
+val ciVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 10200
 val ciVersionName = providers.gradleProperty("versionName").orNull ?: "1.2.0"
 
 android {
