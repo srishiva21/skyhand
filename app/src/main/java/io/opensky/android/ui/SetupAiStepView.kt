@@ -107,7 +107,7 @@ class SetupAiStepView(
         lateinit var inspectBtn: Button
         inspectBtn = UiKit.primaryButton(context, context.getString(R.string.ai_server_connect)) {
             val url = serverUrlInput.text.toString().trim()
-            val sk = serverKeyInput.text.toString().trim()
+            val sk = ProviderCatalog.sanitizeKeyInput(serverKeyInput.text.toString())
             if (url.isEmpty()) {
                 statusMsg.setTextColor(DesignTokens.Color.WARN)
                 statusMsg.text = context.getString(R.string.ai_server_url_hint)

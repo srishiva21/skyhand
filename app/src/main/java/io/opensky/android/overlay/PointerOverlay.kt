@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -162,13 +163,13 @@ class PointerOverlay(private val context: Context) {
         }
         private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = DesignTokens.Color.TEXT
-            textSize = 13f * dp
+            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
             textAlign = Paint.Align.CENTER
             isFakeBoldText = true
         }
         private val labelText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = DesignTokens.Color.TEXT
-            textSize = 14f * dp
+            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
             isFakeBoldText = true
         }
         private val pointerPath = Path()

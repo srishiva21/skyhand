@@ -10,10 +10,12 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.view.Surface
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.delay
 import java.io.File
@@ -72,11 +74,11 @@ object CaptureClipRecorder {
     suspend fun recordSilentMp4(
         context: Context,
         mediaProjection: MediaProjection,
-        existingDisplay: VirtualDisplay?,
         realW: Int,
         realH: Int,
         density: Int,
         seconds: Int,
+        onAttachSurface: (Surface, Int, Int, Int) -> Boolean,
         onRestoreDisplay: () -> Unit
     ): String {
         val maxDim = 720
@@ -88,6 +90,8 @@ object CaptureClipRecorder {
         var recorder: MediaRecorder? = null
         var recDisplay: VirtualDisplay? = null
         var pfd: ParcelFileDescriptor? = null
+        var createdUri: Uri? = null
+        var succeeded = false
         var savedLabel = fileName
 
         return try {
@@ -109,6 +113,7 @@ object CaptureClipRecorder {
                 }
                 val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                     ?: return "Could not create recording file."
+                createdUri = uri
                 pfd = context.contentResolver.openFileDescriptor(uri, "w")
                     ?: return "Could not open recording output."
                 recorder.setOutputFile(pfd.fileDescriptor)
@@ -121,10 +126,7 @@ object CaptureClipRecorder {
             }
 
             recorder.prepare()
-            if (existingDisplay != null) {
-                existingDisplay.resize(videoW, videoH, density)
-                existingDisplay.surface = recorder.surface
-            } else {
+            if (!onAttachSurface(recorder.surface, videoW, videoH, density)) {
                 recDisplay = mediaProjection.createVirtualDisplay(
                     "SkyhandRecorder", videoW, videoH, density,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, recorder.surface, null, null
@@ -133,15 +135,20 @@ object CaptureClipRecorder {
             recorder.start()
             delay(seconds * 1000L)
             try { recorder.stop() } catch (_: Exception) {}
+            succeeded = true
             "Saved ${seconds}s silent recording to $savedLabel"
         } catch (e: Exception) {
             "Recording failed: ${e.message ?: "error"}"
         } finally {
+            // Restore original ImageReader surface BEFORE releasing MediaRecorder's surface
+            onRestoreDisplay()
             try { recDisplay?.release() } catch (_: Exception) {}
             try { recorder?.reset() } catch (_: Exception) {}
             try { recorder?.release() } catch (_: Exception) {}
             try { pfd?.close() } catch (_: Exception) {}
-            onRestoreDisplay()
+            if (!succeeded && createdUri != null) {
+                try { context.contentResolver.delete(createdUri, null, null) } catch (_: Exception) {}
+            }
         }
     }
 }

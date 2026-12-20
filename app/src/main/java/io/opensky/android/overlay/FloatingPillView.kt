@@ -6,10 +6,12 @@ import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -22,7 +24,7 @@ import kotlin.math.abs
 
 /**
  * Floating Night-Sky Dynamic Island view builder with >=48dp accessible touch targets,
- * haptic feedback, TalkBack contentDescriptions, and first-run tip banner.
+ * haptic feedback, TalkBack live regions, IME-safe command drawer, and first-run tip banner.
  */
 class FloatingPillView(
     private val context: Context,
@@ -33,9 +35,14 @@ class FloatingPillView(
     onMicClick: () -> Unit,
     onStopClick: () -> Unit,
     onTapBody: () -> Unit,
-    onSubmitQuickCommand: (String) -> Unit
+    onSubmitQuickCommand: (String) -> Unit,
+    private val onPositionChanged: () -> Unit = {}
 ) {
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+    private fun maxPillWidth(): Int =
+        (context.resources.displayMetrics.widthPixels - dp(16)).coerceAtMost(dp(360)).coerceAtLeast(dp(220))
+    private fun compactStatusMaxWidth(): Int = (maxPillWidth() - dp(248)).coerceIn(dp(56), dp(156))
+    private fun minTopY(): Int = dp(28)
 
     val rootContainer: LinearLayout
     private val statusDot: View
@@ -47,6 +54,7 @@ class FloatingPillView(
     private val tipTextView: TextView
     private val quickInput: EditText
     private var drawerExpanded = false
+    private var lastVoiceLevel = 0f
 
     init {
         val surfaceBg = GradientDrawable(
@@ -57,11 +65,26 @@ class FloatingPillView(
             setStroke(dp(1), DesignTokens.Color.LINE)
         }
 
-        rootContainer = LinearLayout(context).apply {
+        rootContainer = object : LinearLayout(context) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && drawerExpanded) {
+                    toggleDrawer(forceOpen = false)
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             background = surfaceBg
             setPaddingRelative(dp(12), dp(6), dp(10), dp(6))
             elevation = dp(12).toFloat()
+            @SuppressLint("ClickableViewAccessibility")
+            setOnTouchListener { _, ev ->
+                if (ev.action == MotionEvent.ACTION_OUTSIDE && drawerExpanded) {
+                    toggleDrawer(forceOpen = false)
+                    true
+                } else false
+            }
         }
 
         val topRow = LinearLayout(context).apply {
@@ -71,91 +94,43 @@ class FloatingPillView(
 
         statusDot = View(context).apply {
             contentDescription = context.getString(R.string.cd_status_indicator)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(DesignTokens.Color.ICE)
-            }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(DesignTokens.Color.ICE) }
             layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) }
         }
-
         waveView = WaveView(context).apply {
             contentDescription = context.getString(R.string.cd_voice_waveform)
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(22)).apply { marginEnd = dp(8) }
         }
-
         statusText = TextView(context).apply {
-            text = context.getString(R.string.pill_ready)
-            textSize = DesignTokens.TextSizeSp.CAPTION
-            setTextColor(DesignTokens.Color.TEXT)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            maxWidth = dp(156)
-            minimumHeight = dp(48)
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(6) }
+            text = context.getString(R.string.pill_ready); textSize = DesignTokens.TextSizeSp.CAPTION
+            setTextColor(DesignTokens.Color.TEXT); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            maxWidth = compactStatusMaxWidth(); minimumHeight = dp(48); gravity = Gravity.CENTER_VERTICAL
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
         }
-
         micButton = TextView(context).apply {
-            text = context.getString(R.string.pill_mic)
-            contentDescription = context.getString(R.string.cd_toggle_mic)
-            textSize = DesignTokens.TextSizeSp.CAPTION
-            gravity = Gravity.CENTER
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            setTextColor(DesignTokens.Color.ON_LIGHT)
+            text = context.getString(R.string.pill_mic); contentDescription = context.getString(R.string.cd_toggle_mic)
+            textSize = DesignTokens.TextSizeSp.CAPTION; gravity = Gravity.CENTER
+            minimumWidth = dp(48); minimumHeight = dp(48); setTextColor(DesignTokens.Color.ON_LIGHT)
             setPaddingRelative(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(DesignTokens.RadiusDp.PILL).toFloat()
-                setColor(DesignTokens.Color.ICE)
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(4) }
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                SkyAccessibilityService.markOwnUiInteraction()
-                onMicClick()
-            }
+            background = GradientDrawable().apply { cornerRadius = dp(DesignTokens.RadiusDp.PILL).toFloat(); setColor(DesignTokens.Color.ICE) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) }
+            setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); SkyAccessibilityService.markOwnUiInteraction(); onMicClick() }
         }
-
         val expandBtn = TextView(context).apply {
-            text = "⌨"
-            contentDescription = context.getString(R.string.cd_toggle_keyboard)
-            textSize = DesignTokens.TextSizeSp.LABEL
-            gravity = Gravity.CENTER
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            setTextColor(DesignTokens.Color.TEXT_2)
+            text = "⌨"; contentDescription = context.getString(R.string.cd_toggle_keyboard)
+            textSize = DesignTokens.TextSizeSp.LABEL; gravity = Gravity.CENTER
+            minimumWidth = dp(48); minimumHeight = dp(48); setTextColor(DesignTokens.Color.TEXT_2)
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(4) }
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                SkyAccessibilityService.markOwnUiInteraction()
-                toggleDrawer()
-            }
+            setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); SkyAccessibilityService.markOwnUiInteraction(); toggleDrawer() }
         }
-
         val stopBtn = TextView(context).apply {
-            text = "■"
-            contentDescription = context.getString(R.string.cd_stop_button)
-            textSize = DesignTokens.TextSizeSp.CAPTION
-            gravity = Gravity.CENTER
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            setTextColor(DesignTokens.Color.ON_LIGHT)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(DesignTokens.Color.PRIMARY)
-            }
+            text = "■"; contentDescription = context.getString(R.string.cd_stop_button)
+            textSize = DesignTokens.TextSizeSp.CAPTION; gravity = Gravity.CENTER
+            minimumWidth = dp(48); minimumHeight = dp(48); setTextColor(DesignTokens.Color.ON_LIGHT)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(DesignTokens.Color.PRIMARY) }
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                SkyAccessibilityService.markOwnUiInteraction()
-                onStopClick()
-            }
+            setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); SkyAccessibilityService.markOwnUiInteraction(); onStopClick() }
         }
 
         topRow.addView(statusDot)
@@ -172,11 +147,12 @@ class FloatingPillView(
             setPaddingRelative(0, dp(6), 0, dp(2))
         }
 
+        val textCap = (maxPillWidth() - dp(32)).coerceAtLeast(dp(180))
         tipTextView = TextView(context).apply {
             text = context.getString(R.string.pill_first_tip)
             textSize = DesignTokens.TextSizeSp.CAPTION
             setTextColor(DesignTokens.Color.ICE)
-            maxWidth = dp(280)
+            maxWidth = textCap
             setPaddingRelative(dp(4), 0, dp(4), dp(4))
             visibility = if (showFirstRunTip) View.VISIBLE else View.GONE
             setOnClickListener {
@@ -193,12 +169,40 @@ class FloatingPillView(
             setTextColor(DesignTokens.Color.TEXT_2)
             maxLines = 4
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = dp(280)
+            maxWidth = textCap
             setPaddingRelative(dp(4), 0, dp(4), dp(6))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
+            setOnClickListener {
+                visibility = View.GONE
+                if (!drawerExpanded && tipTextView.visibility != View.VISIBLE) {
+                    drawerLayout.visibility = View.GONE
+                }
+            }
         }
 
-        quickInput = EditText(context).apply {
+        quickInput = createQuickInput(onSubmitQuickCommand)
+
+        drawerLayout.addView(tipTextView)
+        drawerLayout.addView(replyTextView)
+        drawerLayout.addView(quickInput)
+        rootContainer.addView(drawerLayout)
+
+        attachDragGesture(onTapBody)
+    }
+
+    // Service overlay context is not an AppCompatActivity theme; use framework EditText safely.
+    @SuppressLint("AppCompatCustomView")
+    private fun createQuickInput(onSubmitQuickCommand: (String) -> Unit): EditText =
+        object : EditText(context) {
+            override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+                if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && drawerExpanded) {
+                    toggleDrawer(forceOpen = false)
+                    return true
+                }
+                return super.onKeyPreIme(keyCode, event)
+            }
+        }.apply {
             hint = context.getString(R.string.pill_quick_hint)
             textSize = DesignTokens.TextSizeSp.CAPTION
             setSingleLine(true)
@@ -225,14 +229,6 @@ class FloatingPillView(
             }
         }
 
-        drawerLayout.addView(tipTextView)
-        drawerLayout.addView(replyTextView)
-        drawerLayout.addView(quickInput)
-        rootContainer.addView(drawerLayout)
-
-        attachDragGesture(onTapBody)
-    }
-
     @SuppressLint("ClickableViewAccessibility")
     private fun attachDragGesture(onTapBody: () -> Unit) {
         var startX = 0
@@ -257,14 +253,20 @@ class FloatingPillView(
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dx) > dp(4) || abs(dy) > dp(4)) moved = true
                     val maxHalfW = (context.resources.displayMetrics.widthPixels / 2).coerceAtLeast(dp(60))
-                    val maxY = (context.resources.displayMetrics.heightPixels - dp(80)).coerceAtLeast(dp(8))
+                    val maxY = (context.resources.displayMetrics.heightPixels - dp(80)).coerceAtLeast(minTopY())
                     params.x = (startX + dx).coerceIn(-maxHalfW, maxHalfW)
-                    params.y = (startY + dy).coerceIn(dp(8), maxY)
+                    params.y = (startY + dy).coerceIn(minTopY(), maxY)
                     try { windowManager.updateViewLayout(rootContainer, params) } catch (_: Exception) {}
+                    onPositionChanged()
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) onTapBody()
+                    if (!moved) onTapBody() else onPositionChanged()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    moved = false
+                    onPositionChanged()
                     true
                 }
                 else -> false
@@ -278,25 +280,57 @@ class FloatingPillView(
         quickInput.visibility = if (next) View.VISIBLE else View.GONE
         val hasExtra = replyTextView.visibility == View.VISIBLE || tipTextView.visibility == View.VISIBLE
         drawerLayout.visibility = if (next || hasExtra) View.VISIBLE else View.GONE
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         if (next) {
             params.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            params.width = (context.resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtMost(dp(360))
+            params.width = maxPillWidth()
+            statusText.layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { marginEnd = dp(6) }
+            statusText.maxWidth = Int.MAX_VALUE
         } else {
+            imm?.hideSoftInputFromWindow(quickInput.windowToken, 0)
+            quickInput.clearFocus()
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             params.width = WindowManager.LayoutParams.WRAP_CONTENT
+            statusText.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            statusText.maxWidth = compactStatusMaxWidth()
         }
         try { windowManager.updateViewLayout(rootContainer, params) } catch (_: Exception) {}
-        if (next) quickInput.requestFocus()
+        onPositionChanged()
+        if (next) {
+            quickInput.requestFocus()
+            quickInput.post {
+                imm?.showSoftInput(quickInput, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
     }
 
     fun clampToScreen() {
         val w = context.resources.displayMetrics.widthPixels
         val h = context.resources.displayMetrics.heightPixels
+        val textCap = (maxPillWidth() - dp(32)).coerceAtLeast(dp(180))
+        tipTextView.maxWidth = textCap
+        replyTextView.maxWidth = textCap
+        if (drawerExpanded) {
+            params.width = maxPillWidth()
+        } else {
+            statusText.maxWidth = compactStatusMaxWidth()
+        }
         params.x = params.x.coerceIn(-(w / 2), w / 2)
-        params.y = params.y.coerceIn(dp(8), (h - dp(80)).coerceAtLeast(dp(8)))
+        params.y = params.y.coerceIn(minTopY(), (h - dp(80)).coerceAtLeast(minTopY()))
         try { windowManager.updateViewLayout(rootContainer, params) } catch (_: Exception) {}
+        onPositionChanged()
+    }
+
+    fun updateVoiceLevel(active: Boolean, level: Float) {
+        lastVoiceLevel = if (active) level else 0f
+        waveView.setVoiceState(active, lastVoiceLevel)
     }
 
     fun render(st: EngineUiState) {
@@ -313,7 +347,8 @@ class FloatingPillView(
             else -> DesignTokens.Color.OUTLINE
         }
         (statusDot.background as? GradientDrawable)?.setColor(dotColor)
-        waveView.setVoiceState(st.micActive && st.mode == BarMode.LISTENING, st.voiceLevel)
+        val listening = st.micActive && st.mode == BarMode.LISTENING
+        waveView.setVoiceState(listening, if (listening) lastVoiceLevel else 0f)
 
         micButton.text = if (st.micActive) {
             if (st.isLiveMode) context.getString(R.string.pill_mic_live) else context.getString(R.string.pill_mic_on)
@@ -328,10 +363,12 @@ class FloatingPillView(
             replyTextView.visibility = View.VISIBLE
             quickInput.visibility = if (drawerExpanded) View.VISIBLE else View.GONE
             drawerLayout.visibility = View.VISIBLE
-        } else if (!drawerExpanded) {
+        } else {
             replyTextView.visibility = View.GONE
-            quickInput.visibility = View.GONE
-            if (tipTextView.visibility != View.VISIBLE) drawerLayout.visibility = View.GONE
+            if (!drawerExpanded) {
+                quickInput.visibility = View.GONE
+                if (tipTextView.visibility != View.VISIBLE) drawerLayout.visibility = View.GONE
+            }
         }
     }
 }

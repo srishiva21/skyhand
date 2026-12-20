@@ -1,6 +1,7 @@
 package io.opensky.android.controls
 
 import io.opensky.android.commands.ActionStep
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /**
@@ -36,7 +37,8 @@ class ActionGuard(
     private val approve: suspend (ApprovalProposal) -> ApprovalOutcome,
     private val overlayRectProvider: () -> FrameDiffer.NormArea? = { null },
     private val userTouchTimestampProvider: () -> Long = { 0L },
-    private val nowMs: () -> Long = { System.currentTimeMillis() }
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val refreshThumbAfterApproval: (suspend () -> ScreenThumb?)? = null
 ) {
     data class Observation(
         val thumb: ScreenThumb?,
@@ -83,6 +85,11 @@ class ActionGuard(
         currentObservation = null
         lastNoOpSignature = null
         lastNoOpPoint = null
+        lastTyped = null
+        typedMultipleTimes = false
+    }
+
+    fun invalidateTypedOnWindowChange() {
         lastTyped = null
         typedMultipleTimes = false
     }
@@ -145,10 +152,19 @@ class ActionGuard(
         val obs = currentObservation
         val controls = obs?.controls ?: emptyList()
 
-        // Resolve target control if click/click_id
+        // Resolve target control for click_id, type with id, tap_text, or click coordinates
         val control: ControlMap.UiControl? = pinnedControl ?: when {
-            step.action == "click_id" && step.id != null ->
+            (step.action == "click_id" || step.action == "type") && step.id != null ->
                 controls.firstOrNull { it.indexId == step.id }
+            step.action == "tap_text" && !step.text.isNullOrBlank() -> {
+                val pool = controls.ifEmpty { snapshotControls() }
+                val needle = step.text.trim().lowercase()
+                val exact = pool.filter { it.name.trim().lowercase() == needle }
+                if (exact.size > 1) {
+                    throw IllegalStateException("Paused · Multiple buttons match “${step.text}”. Use coordinates or button numbers.")
+                }
+                exact.singleOrNull()
+            }
             step.isClickLike() && step.x != null && step.y != null ->
                 ControlMap.hit(controls, step.x, step.y)
             else -> null
@@ -197,7 +213,7 @@ class ActionGuard(
         if (CostClassifier.shouldAsk(step, control, risk, mode, forceReview)) {
             val quoted = when {
                 step.action == "type" -> step.text
-                risk == RiskKind.SEND -> quotedTypedFor(currentPkg)
+                risk == RiskKind.SEND || risk == RiskKind.RUN -> quotedTypedFor(currentPkg)
                 else -> null
             }
             val proposal = ApprovalProposal(
@@ -232,10 +248,28 @@ class ActionGuard(
 
         // Pre-action target visual stability check (ACT-2)
         val refThumb = obs?.thumb
-        val nowThumb = readThumb()
+        var nowThumb = if (approvedBy != null && refreshThumbAfterApproval != null) {
+            // Wait briefly for ApprovalOverlay dim scrim to finish dismissing before comparing patches
+            delay(95L)
+            refreshThumbAfterApproval()
+        } else {
+            readThumb()
+        }
         if (refThumb != null && nowThumb != null && step.isClickLike() && tapX != null && tapY != null) {
             val patch = FrameDiffer.patchAroundPoint(tapX, tapY)
-            if (!FrameDiffer.patchMatches(refThumb, nowThumb, patch)) {
+            var matched = FrameDiffer.patchMatches(refThumb, nowThumb, patch, minChangedPixels = 6)
+            if (!matched && approvedBy != null && refreshThumbAfterApproval != null) {
+                var retries = 0
+                while (!matched && retries < 3) {
+                    retries++
+                    delay(90L)
+                    nowThumb = refreshThumbAfterApproval() ?: break
+                    if (FrameDiffer.patchMatches(refThumb, nowThumb, patch, minChangedPixels = 6)) {
+                        matched = true
+                    }
+                }
+            }
+            if (!matched) {
                 throw IllegalStateException("Paused · The target changed before tapping. Ask again.")
             }
         }
@@ -286,10 +320,10 @@ class ActionGuard(
         if (beforeThumb != null && afterThumb != null) {
             val unchanged = if (step.isClickLike() && tapX != null && tapY != null) {
                 val area = FrameDiffer.patchAroundPoint(tapX, tapY)
-                FrameDiffer.patchMatches(beforeThumb, afterThumb, area) &&
-                    FrameDiffer.patchMatches(beforeThumb, afterThumb, null, maxChangedRatio = 0.02)
+                FrameDiffer.patchMatches(beforeThumb, afterThumb, area, minChangedPixels = 6) &&
+                    FrameDiffer.patchMatches(beforeThumb, afterThumb, null, maxChangedRatio = 0.004)
             } else {
-                FrameDiffer.patchMatches(beforeThumb, afterThumb, null, maxChangedRatio = 0.015)
+                FrameDiffer.patchMatches(beforeThumb, afterThumb, null, maxChangedRatio = 0.003)
             }
             if (unchanged) {
                 lastNoOpSignature = signature(step, pre.control)
@@ -305,6 +339,14 @@ class ActionGuard(
             }
         }
 
+        // Advance observation after a verified step so step 2+ in a batch sees the updated frame/app
+        val nextPkg = foregroundPackageProvider() ?: currentObservation?.packageName
+        currentObservation = Observation(
+            thumb = afterThumb ?: currentObservation?.thumb,
+            packageName = nextPkg,
+            controls = emptyList(),
+            userTouchBaselineMs = userTouchTimestampProvider()
+        )
         lastNoOpSignature = null
         lastNoOpPoint = null
         return PostCheckResult(changed = true)

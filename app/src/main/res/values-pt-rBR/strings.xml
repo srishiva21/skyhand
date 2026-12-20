@@ -74,7 +74,7 @@
     <string name="safety_ask_lead">Pagamentos, exclusões e comandos exigem sempre um toque físico.</string>
     <string name="safety_mode_matters">Quando importa (Recomendado) — pagar, enviar, apagar, instalar</string>
     <string name="safety_mode_all">Todo toque e texto — controle máximo</string>
-    <string name="safety_mode_never">Nunca perguntar (libera após 20 tarefas)</string>
+    <string name="safety_mode_never">Nunca perguntar (libera após 20 tarefas; redefine se trocar de IA)</string>
     <string name="safety_new_user_guard">Proteção inicial ativa: conclua 20 tarefas antes de ativar “Nunca perguntar” (%1$d/20).</string>
     <string name="safety_voice_title">Voz e privacidade</string>
     <string name="safety_who_hears_fmt">Quem ouve sua voz agora: %1$s</string>
@@ -140,6 +140,7 @@
     <string name="btn_cancel">Cancelar</string>
     <string name="btn_delete">Excluir</string>
     <string name="btn_run">Executar</string>
+    <string name="btn_stop">Parar</string>
     <string name="btn_close">Fechar</string>
     <string name="btn_continue">Continuar</string>
     <string name="btn_back">Voltar</string>

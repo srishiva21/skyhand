@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -49,9 +50,9 @@ class ApprovalOverlay(private val context: Context) {
     private var activeView: View? = null
     private var activeTimer: CountDownTimer? = null
     private var pendingDeferred: CompletableDeferred<ApprovalOutcome>? = null
-    private var activeProposal: ApprovalProposal? = null
-    private var readyToAllowAtMs: Long = 0L
-    private var scrolledToBottom: Boolean = true
+    @Volatile private var activeProposal: ApprovalProposal? = null
+    @Volatile private var readyToAllowAtMs: Long = 0L
+    @Volatile private var scrolledToBottom: Boolean = true
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
 
@@ -85,8 +86,13 @@ class ApprovalOverlay(private val context: Context) {
     fun submitVoiceDecision(spokenWord: String): Boolean {
         val prop = activeProposal ?: return false
         val w = spokenWord.trim().lowercase().replace(Regex("[.!?。]+$"), "")
-        val isAllow = w in setOf("allow", "允许", "允許", "허용", "permitir", "अनुमति दें")
-        val isDeny = w in setOf("don't allow", "dont allow", "deny", "cancel", "stop", "no", "不允许", "取消", "停止")
+        val isAllow = w in setOf("allow", "允许", "允許", "허용", "permitir", "अनुमति दें", "izinkan")
+        val isDeny = w in setOf(
+            "don't allow", "dont allow", "deny", "cancel", "stop", "no",
+            "不允许", "不允許", "取消", "停止",
+            "no permitir", "não permitir", "अनुमति न दें", "jangan izinkan", "허용 안 함",
+            "não", "नहीं", "tidak", "batal", "detener", "parar", "रोकें"
+        )
         if (isDeny) {
             mainHandler.post { dismissInternal(ApprovalOutcome.DENIED) }
             return true
@@ -120,6 +126,14 @@ class ApprovalOverlay(private val context: Context) {
             background = cardBg
             setPadding(dp(20), dp(18), dp(20), dp(18))
             elevation = dp(16).toFloat()
+            filterTouchesWhenObscured = true
+            isFocusableInTouchMode = true
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    dismissInternal(ApprovalOutcome.DENIED)
+                    true
+                } else false
+            }
         }
 
         val riskKey = when (proposal.risk) {
@@ -144,6 +158,7 @@ class ApprovalOverlay(private val context: Context) {
             textSize = DesignTokens.TextSizeSp.HEADING
             setTextColor(badgeColor)
             paint.isFakeBoldText = true
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
 
         val appLabel = proposal.appPackage?.substringAfterLast('.')?.replaceFirstChar { it.uppercase() } ?: "Current screen"
@@ -163,6 +178,7 @@ class ApprovalOverlay(private val context: Context) {
             textSize = DesignTokens.TextSizeSp.LABEL
             setTextColor(DesignTokens.Color.TEXT_2)
             setPadding(0, dp(8), 0, dp(8))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
 
         root.addView(heading)
@@ -179,6 +195,7 @@ class ApprovalOverlay(private val context: Context) {
             }
             alpha = 0.45f
             isEnabled = false
+            filterTouchesWhenObscured = true
         }
 
         val rawQuoted = proposal.quotedText
@@ -319,6 +336,7 @@ class ApprovalOverlay(private val context: Context) {
         try {
             windowManager.addView(root, params)
             activeView = root
+            root.requestFocus()
         } catch (_: Exception) {
             dismissInternal(ApprovalOutcome.DENIED)
             return

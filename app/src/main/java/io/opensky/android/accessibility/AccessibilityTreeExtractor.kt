@@ -6,16 +6,26 @@ import android.view.accessibility.AccessibilityNodeInfo
 import io.opensky.android.controls.ControlMap
 
 /**
- * Traverses the active Android Accessibility window tree (capped at 512 nodes),
- * strips password fields and own-package views, and extracts a sanitized `ControlMap.RawSnapshot`.
+ * Traverses the active Android Accessibility window tree (up to 2048 layout nodes / 512 controls),
+ * strips password fields, editable child drafts, and own-package views, and extracts a sanitized
+ * `ControlMap.RawSnapshot`.
  */
 object AccessibilityTreeExtractor {
-    const val MAX_TRAVERSE_NODES = 512
+    const val MAX_TRAVERSE_NODES = 2048
+    const val MAX_CONTROLS = 512
 
     data class ExtractionResult(
         val snapshot: ControlMap.RawSnapshot,
         val nodesById: Map<String, AccessibilityNodeInfo>
     )
+
+    private fun recycleIfLegacy(node: AccessibilityNodeInfo?, root: AccessibilityNodeInfo) {
+        if (node == null || node === root) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            @Suppress("DEPRECATION")
+            try { node.recycle() } catch (_: Exception) {}
+        }
+    }
 
     fun extract(
         root: AccessibilityNodeInfo?,
@@ -38,12 +48,14 @@ object AccessibilityTreeExtractor {
         var seq = 0
 
         while (queue.isNotEmpty()) {
-            if (visited >= MAX_TRAVERSE_NODES) {
+            if (visited >= MAX_TRAVERSE_NODES || controls.size >= MAX_CONTROLS) {
                 truncated = true
+                while (queue.isNotEmpty()) recycleIfLegacy(queue.removeFirst(), root)
                 break
             }
             val node = queue.removeFirst()
             visited++
+            var retained = false
 
             if (node.isVisibleToUser && !node.isPassword) {
                 val interactive = node.isClickable || node.isEditable || node.isCheckable
@@ -66,6 +78,7 @@ object AccessibilityTreeExtractor {
                                 else -> null
                             }
                             nodeRefs[nativeId] = node
+                            retained = true
                             controls.add(
                                 ControlMap.RawControl(
                                     id = nativeId,
@@ -89,6 +102,7 @@ object AccessibilityTreeExtractor {
             for (i in 0 until node.childCount) {
                 node.getChild(i)?.let { queue.add(it) }
             }
+            if (!retained) recycleIfLegacy(node, root)
         }
 
         val snap = ControlMap.RawSnapshot(
@@ -100,16 +114,40 @@ object AccessibilityTreeExtractor {
         return ExtractionResult(snapshot = snap, nodesById = nodeRefs)
     }
 
+    /**
+     * Picks the largest vertically scrollable container rather than the first horizontal chip bar or carousel.
+     */
     fun findScrollableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(node) }
+        val rect = Rect()
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = 0L
         var visited = 0
         while (queue.isNotEmpty() && visited < MAX_TRAVERSE_NODES) {
             val current = queue.removeFirst()
             visited++
-            if (current.isScrollable && current.isVisibleToUser) return current
+            var kept = false
+            if (current.isScrollable && current.isVisibleToUser) {
+                val cls = current.className?.toString()?.lowercase().orEmpty()
+                val horizontal = cls.contains("horizontal") || cls.contains("viewpager")
+                current.getBoundsInScreen(rect)
+                val w = rect.width()
+                val h = rect.height()
+                if (!horizontal && h > 100 && w > 100 && w.toFloat() <= h * 1.4f) {
+                    val area = w.toLong() * h.toLong()
+                    if (area > bestArea) {
+                        recycleIfLegacy(best, node)
+                        best = current
+                        bestArea = area
+                        kept = true
+                    }
+                }
+            }
             for (i in 0 until current.childCount) current.getChild(i)?.let { queue.add(it) }
+            if (!kept) recycleIfLegacy(current, node)
         }
-        return null
+        while (queue.isNotEmpty()) recycleIfLegacy(queue.removeFirst(), node)
+        return best
     }
 
     fun findEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -118,8 +156,12 @@ object AccessibilityTreeExtractor {
         while (queue.isNotEmpty() && visited < MAX_TRAVERSE_NODES) {
             val current = queue.removeFirst()
             visited++
-            if (current.isEditable && current.isVisibleToUser && !current.isPassword) return current
+            if (current.isEditable && current.isVisibleToUser && !current.isPassword) {
+                while (queue.isNotEmpty()) recycleIfLegacy(queue.removeFirst(), node)
+                return current
+            }
             for (i in 0 until current.childCount) current.getChild(i)?.let { queue.add(it) }
+            recycleIfLegacy(current, node)
         }
         return null
     }
@@ -138,12 +180,19 @@ object AccessibilityTreeExtractor {
             val parts = mutableListOf<String>()
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
-                if (child.isPassword) continue
-                val picked = child.text?.toString()?.replace('\n', ' ')?.trim().orEmpty()
-                    .ifEmpty { child.contentDescription?.toString()?.replace('\n', ' ')?.trim().orEmpty() }
-                if (picked.isNotEmpty()) {
-                    parts.add(picked)
-                    if (parts.size >= 2) break
+                try {
+                    if (child.isPassword || child.isEditable) continue
+                    val picked = child.text?.toString()?.replace('\n', ' ')?.trim().orEmpty()
+                        .ifEmpty { child.contentDescription?.toString()?.replace('\n', ' ')?.trim().orEmpty() }
+                    if (picked.isNotEmpty()) {
+                        parts.add(picked)
+                        if (parts.size >= 2) break
+                    }
+                } finally {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        @Suppress("DEPRECATION")
+                        try { child.recycle() } catch (_: Exception) {}
+                    }
                 }
             }
             if (parts.isNotEmpty()) return parts.joinToString(" ")
@@ -158,7 +207,8 @@ object AccessibilityTreeExtractor {
             cls.contains("switch") || cls.contains("toggle") -> "switch"
             cls.contains("checkbox") -> "checkbox"
             cls.contains("radiobutton") -> "radio"
-            cls.contains("tab") -> "tab"
+            node.isCheckable -> "checkbox"
+            !cls.contains("table") && (cls.endsWith("tab") || cls.contains("tablayout") || cls.contains("tabview") || cls.contains("tabwidget")) -> "tab"
             cls.contains("menuitem") -> "menuitem"
             cls.contains("button") || node.isClickable -> "button"
             else -> "link"

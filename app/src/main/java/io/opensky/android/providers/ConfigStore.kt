@@ -87,21 +87,21 @@ class ConfigStore(
                 val keys = modelsObj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    modelsMap[k] = modelsObj.optString(k)
+                    modelsMap[k] = modelsObj.optStringSafe(k)
                 }
             }
             AppConfig(
-                provider = ProviderId.fromId(obj.optString("provider", ProviderId.LOCAL_ONLY.id)),
+                provider = ProviderId.fromId(obj.optStringSafe("provider", ProviderId.LOCAL_ONLY.id)),
                 models = modelsMap,
-                reviewMode = ReviewMode.fromWire(obj.optString("reviewMode", ReviewMode.MATTERS.wire)),
+                reviewMode = ReviewMode.fromWire(obj.optStringSafe("reviewMode", ReviewMode.MATTERS.wire)),
                 shareControls = obj.optBoolean("shareControls", false),
                 localVoiceOnDevice = obj.optBoolean("localVoiceOnDevice", true),
                 autoListen = obj.optBoolean("autoListen", false),
                 speakReplies = obj.optBoolean("speakReplies", true),
                 privacyShieldEnabled = obj.optBoolean("privacyShieldEnabled", true),
-                language = LanguagePhrases.languageCode(obj.optString("language", "auto")),
-                customBaseUrl = obj.optString("customBaseUrl", ""),
-                customInstructions = obj.optString("customInstructions", "").take(3000),
+                language = LanguagePhrases.languageCode(obj.optStringSafe("language", "auto")),
+                customBaseUrl = obj.optStringSafe("customBaseUrl"),
+                customInstructions = obj.optStringSafe("customInstructions").take(3000),
                 setupDone = obj.optBoolean("setupDone", false),
                 setupStep = obj.optInt("setupStep", 0).coerceIn(0, 6),
                 completedTasksCount = obj.optInt("completedTasksCount", 0).coerceAtLeast(0),

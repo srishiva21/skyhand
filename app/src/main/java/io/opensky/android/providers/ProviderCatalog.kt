@@ -17,9 +17,9 @@ enum class ProviderId(
     OPENAI("openai", "OpenAI", "openaiSecret", false, "gpt-4.1-mini"),
     OPENAI_REALTIME("api", "OpenAI", "openaiSecret", true, "gpt-realtime"),
     OPENROUTER("openrouter", "OpenRouter", "routerSecret", false, "openai/gpt-4.1-mini"),
-    OPENROUTER_LIVE("routerlive", "OpenRouter", "routerSecret", true, "google/gemini-2.5-flash-live"),
+    OPENROUTER_LIVE("routerlive", "OpenRouter", "routerSecret", true, "google/gemini-3.8-live"),
     VERCEL("vercel", "Vercel AI Gateway", "vercelSecret", false, "openai/gpt-4.1-mini"),
-    DEEPSEEK("deepseek", "DeepSeek", "deepseekSecret", false, "deepseek-chat"),
+    DEEPSEEK("deepseek", "DeepSeek", "deepseekSecret", false, "deepseek-flash"),
     TRUSTEDROUTER("trustedrouter", "TrustedRouter", "trustedRouterSecret", false, "anthropic/claude-haiku-4.5"),
     CUSTOM("custom", "Your server", "customSecret", false, ""),
     LOCAL_ONLY("local_only", "This device only", null, false, "local-commands");
@@ -72,8 +72,8 @@ object ProviderCatalog {
         ModelOption(ProviderId.VERCEL, "google/gemini-2.5-flash", "Gemini 2.5 Flash (Vercel)", "Via Vercel AI Gateway."),
 
         // DeepSeek
-        ModelOption(ProviderId.DEEPSEEK, "deepseek-chat", "DeepSeek Chat", "Fast low-cost model (thinking disabled for tool speed)."),
-        ModelOption(ProviderId.DEEPSEEK, "deepseek-flash", "DeepSeek Flash", "Fast DeepSeek vision model."),
+        ModelOption(ProviderId.DEEPSEEK, "deepseek-flash", "DeepSeek Flash", "Fast DeepSeek vision model (thinking disabled for tool speed)."),
+        ModelOption(ProviderId.DEEPSEEK, "deepseek-chat", "DeepSeek Chat", "Text-only fallback model."),
 
         // TrustedRouter
         ModelOption(ProviderId.TRUSTEDROUTER, "anthropic/claude-haiku-4.5", "Claude Haiku 4.5 (TrustedRouter)", "Via TrustedRouter."),

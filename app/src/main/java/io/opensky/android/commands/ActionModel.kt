@@ -1,5 +1,7 @@
 package io.opensky.android.commands
 
+import io.opensky.android.providers.optStringOrNull
+import io.opensky.android.providers.optStringSafe
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -89,7 +91,9 @@ data class ActionStep(
         val MUTATING_ACTIONS = setOf(
             "open", "click", "double_click", "long_press", "click_id", "tap_text",
             "scroll", "swipe", "press", "type", "go_home", "go_back",
-            "open_recents", "open_notifications", "control_media", "open_url", "youtube_search"
+            "open_recents", "open_notifications", "control_media", "open_url", "youtube_search",
+            "set_alarm", "set_timer", "toggle_flashlight", "calendar_event", "dial_contact",
+            "copy_region", "record"
         )
     }
 }
@@ -271,6 +275,15 @@ object ActionValidator {
         return normalized
     }
 
+    private fun optFiniteInt(obj: JSONObject, key: String): Int? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val raw = obj.opt(key)
+        if (raw !is Number) throw IllegalArgumentException("Expected numeric value for $key")
+        val d = raw.toDouble()
+        if (!d.isFinite()) throw IllegalArgumentException("Invalid numeric value for $key")
+        return d.toInt()
+    }
+
     fun parseStepsFromJson(argsObj: JSONObject): List<ActionStep> {
         val arr = argsObj.optJSONArray("steps")
             ?: throw IllegalArgumentException("Expected steps array")
@@ -279,20 +292,20 @@ object ActionValidator {
             val obj = arr.optJSONObject(i) ?: throw IllegalArgumentException("Invalid step object")
             list.add(
                 ActionStep(
-                    action = obj.optString("action", ""),
-                    x = if (obj.has("x") && !obj.isNull("x")) obj.optDouble("x").toInt() else null,
-                    y = if (obj.has("y") && !obj.isNull("y")) obj.optDouble("y").toInt() else null,
-                    w = if (obj.has("w") && !obj.isNull("w")) obj.optDouble("w").toInt() else null,
-                    h = if (obj.has("h") && !obj.isNull("h")) obj.optDouble("h").toInt() else null,
-                    x2 = if (obj.has("x2") && !obj.isNull("x2")) obj.optDouble("x2").toInt() else null,
-                    y2 = if (obj.has("y2") && !obj.isNull("y2")) obj.optDouble("y2").toInt() else null,
-                    text = if (obj.has("text") && !obj.isNull("text")) obj.optString("text") else null,
-                    title = if (obj.has("title") && !obj.isNull("title")) obj.optString("title") else null,
-                    dy = if (obj.has("dy") && !obj.isNull("dy")) obj.optInt("dy") else null,
-                    id = if (obj.has("id") && !obj.isNull("id")) obj.optInt("id") else null,
+                    action = obj.optStringSafe("action"),
+                    x = optFiniteInt(obj, "x"),
+                    y = optFiniteInt(obj, "y"),
+                    w = optFiniteInt(obj, "w"),
+                    h = optFiniteInt(obj, "h"),
+                    x2 = optFiniteInt(obj, "x2"),
+                    y2 = optFiniteInt(obj, "y2"),
+                    text = obj.optStringOrNull("text"),
+                    title = obj.optStringOrNull("title"),
+                    dy = optFiniteInt(obj, "dy"),
+                    id = optFiniteInt(obj, "id"),
                     submit = obj.optBoolean("submit", false),
-                    seconds = if (obj.has("seconds") && !obj.isNull("seconds")) obj.optInt("seconds") else null,
-                    effect = ActionEffect.fromWire(obj.optString("effect", "none"))
+                    seconds = optFiniteInt(obj, "seconds"),
+                    effect = ActionEffect.fromWire(obj.optStringSafe("effect", "none"))
                 )
             )
         }
@@ -318,7 +331,7 @@ object ActionValidator {
             .put("title", JSONObject().put("type", "string").put("description", "Title for rag_save"))
             .put("dy", JSONObject().put("type", "integer").put("description", "Scroll amount (-3000..3000). Positive scrolls down."))
             .put("submit", JSONObject().put("type", "boolean").put("description", "Press IME Enter/Search after type"))
-            .put("seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 15))
+            .put("seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 86400).put("description", "1–15 for record, 1–86400 for set_timer"))
             .put(
                 "effect",
                 JSONObject()

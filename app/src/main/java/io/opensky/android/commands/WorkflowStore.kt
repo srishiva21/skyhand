@@ -3,6 +3,8 @@ package io.opensky.android.commands
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /**
@@ -29,7 +31,10 @@ class WorkflowStore(private val storageFile: File) {
         private val MANAGES_REGEX = Regex("^(?:(?:save|delete)\\s+workflow|list\\s+workflows)\\b", RegexOption.IGNORE_CASE)
         private val RUN_REGEX = Regex("^run\\s+workflow\\b", RegexOption.IGNORE_CASE)
         private val LIST_REGEX = Regex("^list\\s+workflows(?:,?\\s+please)?$", RegexOption.IGNORE_CASE)
-        private val OP_REGEX = Regex("^(save|delete|run)\\s+workflow\\s+([a-z][a-z0-9 -]*?)(?: (?:with (.+)|([\\[\\{].*)))?$", RegexOption.IGNORE_CASE)
+        private val OP_REGEX = Regex(
+            "^(save|delete|run)\\s+workflow\\s+([a-z][a-z0-9 -]*?)(?: (?:with (.+)|([\\[\\{].*)))?$",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
         private val NAME_REGEX = Regex("^[a-z][a-z0-9-]{0,47}$")
         private val TARGET_REGEX = Regex("^(click|wait for|expect) (.+)$", RegexOption.IGNORE_CASE)
         private val FIELD_REGEX = Regex("^\\{\\{([a-z][a-z0-9_]{0,31})\\}\\}$", RegexOption.IGNORE_CASE)
@@ -98,6 +103,9 @@ class WorkflowStore(private val storageFile: File) {
                             if (compiled.fields.isEmpty()) "This workflow takes no inputs."
                             else "Expected inputs · ${compiled.fields.joinToString(", ")}"
                         )
+                    }
+                    if (singleArg.trim().isEmpty() || singleArg.length > ActionStep.MAX_TEXT_LENGTH) {
+                        throw IllegalArgumentException("Expected inputs · ${compiled.fields.joinToString(", ")}")
                     }
                     mapOf(compiled.fields[0] to singleArg)
                 }
@@ -174,9 +182,15 @@ class WorkflowStore(private val storageFile: File) {
         val tmp = File(storageFile.parentFile, "${storageFile.name}.${UUID.randomUUID()}")
         try {
             tmp.writeText(obj.toString(2), Charsets.UTF_8)
-            if (storageFile.exists()) storageFile.delete()
-            if (!tmp.renameTo(storageFile)) {
-                storageFile.writeText(obj.toString(2), Charsets.UTF_8)
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    storageFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: Exception) {
+                Files.move(tmp.toPath(), storageFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
         } finally {
             if (tmp.exists()) tmp.delete()

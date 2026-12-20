@@ -14,7 +14,7 @@ import io.opensky.android.core.OpenSkyEngine
 import io.opensky.android.overlay.SkyOverlayService
 
 /**
- * Android Quick Settings Tile: pull down the shade and tap Opensky once to start or stop
+ * Android Quick Settings Tile: pull down the shade and tap Skyhand once to start or stop
  * voice + floating bar from anywhere on the phone.
  */
 class OpenskyTileService : TileService() {
@@ -37,9 +37,15 @@ class OpenskyTileService : TileService() {
         } else {
             val overlayIntent = Intent(this, SkyOverlayService::class.java).apply {
                 action = SkyOverlayService.ACTION_START
+                putExtra(SkyOverlayService.EXTRA_START_SESSION, true)
+                putExtra(SkyOverlayService.EXTRA_START_LISTENING, true)
             }
-            ContextCompat.startForegroundService(this, overlayIntent)
-            engine.startSession(startListeningImmediately = true)
+            try {
+                ContextCompat.startForegroundService(this, overlayIntent)
+            } catch (_: Exception) {
+                launchMainAndCollapse()
+                return
+            }
         }
         refreshTile()
     }
@@ -65,12 +71,16 @@ class OpenskyTileService : TileService() {
 
     private fun refreshTile() {
         val tile = qsTile ?: return
-        val running = OpenSkyEngine.getInstance(applicationContext).uiState.value.running
-        tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val st = OpenSkyEngine.getInstance(applicationContext).uiState.value
+        tile.state = if (st.running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = getString(R.string.app_name)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = getString(
-                if (running) R.string.tile_subtitle_listening else R.string.tile_subtitle_start
+                when {
+                    st.running && st.micActive -> R.string.tile_subtitle_listening
+                    st.running -> R.string.pill_ready
+                    else -> R.string.tile_subtitle_start
+                }
             )
         }
         tile.updateTile()

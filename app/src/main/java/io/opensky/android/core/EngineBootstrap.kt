@@ -19,12 +19,14 @@ import java.io.File
  */
 internal object EngineBootstrap {
     fun createAndroidEngine(appContext: Context): OpenSkyEngine {
+        DiagnosticsLog.attachCrashStore(appContext)
         val vault = SecureKeyVault.create(appContext)
         val configStore = ConfigStore.create(appContext, vault)
         val rag = LocalRagStore.getInstance(appContext)
         val wf = WorkflowStore(File(appContext.filesDir, "workflows.json"))
         val appIdx = AppIndex()
-        val tts = LocalTtsEngine(appContext).apply { warmUp() }
+        // Lazy-init TTS on first speak() so cold startup stays fast
+        val tts = LocalTtsEngine(appContext)
         val audio = AudioEngine(appContext)
         val stt = OnDeviceSpeechEngine(appContext)
         return OpenSkyEngine(
@@ -52,26 +54,33 @@ internal object EngineBootstrap {
     ) {
         SkyAccessibilityService.isAgentBusy = {
             val m = eng.uiState.value.mode
-            m == BarMode.WORKING || m == BarMode.ASKING || m == BarMode.LISTENING
+            m == BarMode.WORKING || m == BarMode.ASKING || m == BarMode.LISTENING || m == BarMode.CONNECTING
         }
         SkyAccessibilityService.isApprovalOrOverlayActive = { eng.isApprovalOpen }
         SkyAccessibilityService.onHardwareKillSwitch = { eng.interruptCurrentTask() }
+        SkyAccessibilityService.onWindowStateChanged = { eng.onForegroundWindowChanged() }
         SkyAccessibilityService.onUserTouchTakeover = {
             if (eng.uiState.value.mode == BarMode.WORKING && !eng.isApprovalOpen) {
                 eng.interruptCurrentTask()
             }
         }
-        eng.backgroundScope.collectLevels(audioEngine, speechRecognizer) { lvl ->
-            eng.onMicVoiceLevel(lvl)
-        }
+        eng.backgroundScope.collectLevels(eng, audioEngine, speechRecognizer)
     }
 
     private fun CoroutineScope.collectLevels(
+        eng: OpenSkyEngine,
         audioEngine: AudioEngine,
-        speechRecognizer: OnDeviceSpeechEngine,
-        onLevel: (Float) -> Unit
+        speechRecognizer: OnDeviceSpeechEngine
     ) {
-        launch { audioEngine.voiceLevel.collect { onLevel(it) } }
-        launch { speechRecognizer.voiceLevel.collect { onLevel(it) } }
+        launch {
+            audioEngine.voiceLevel.collect { lvl ->
+                if (eng.uiState.value.isLiveMode) eng.onMicVoiceLevel(lvl)
+            }
+        }
+        launch {
+            speechRecognizer.voiceLevel.collect { lvl ->
+                if (!eng.uiState.value.isLiveMode) eng.onMicVoiceLevel(lvl)
+            }
+        }
     }
 }

@@ -18,7 +18,7 @@ data class CatalogModel(
 )
 
 class ModelCatalogFetcher(
-    private val client: OkHttpClient = ConnectionTester.defaultHttpClient()
+    private val client: OkHttpClient = SharedHttpPool.catalogClient
 ) {
     companion object {
         val BROWSABLE_PROVIDERS = setOf(
@@ -34,7 +34,7 @@ class ModelCatalogFetcher(
         private fun jsonArrayContains(arr: JSONArray?, value: String): Boolean {
             if (arr == null) return false
             for (i in 0 until arr.length()) {
-                if (arr.optString(i) == value) return true
+                if (arr.optStringSafe(i) == value) return true
             }
             return false
         }
@@ -45,6 +45,10 @@ class ModelCatalogFetcher(
         apiKey: String = "",
         overrideUrl: String? = null
     ): List<CatalogModel> = withContext(Dispatchers.IO) {
+        val cleanKey = ProviderCatalog.sanitizeKeyInput(apiKey)
+        if (provider == ProviderId.DEEPSEEK && cleanKey.isBlank() && overrideUrl == null) {
+            return@withContext emptyList()
+        }
         val url = overrideUrl ?: when (provider) {
             ProviderId.OPENROUTER, ProviderId.OPENROUTER_LIVE -> "https://openrouter.ai/api/v1/models"
             ProviderId.VERCEL -> "https://ai-gateway.vercel.sh/v1/models"
@@ -54,8 +58,8 @@ class ModelCatalogFetcher(
         }
 
         val req = Request.Builder().url(url).apply {
-            if (provider == ProviderId.DEEPSEEK && apiKey.isNotBlank()) {
-                header("Authorization", "Bearer ${apiKey.trim()}")
+            if (provider == ProviderId.DEEPSEEK && cleanKey.isNotBlank()) {
+                header("Authorization", "Bearer $cleanKey")
             }
             get()
         }.build()
@@ -64,11 +68,15 @@ class ModelCatalogFetcher(
             if (!res.isSuccessful) {
                 throw IllegalStateException("${provider.serviceName} model list unavailable (HTTP ${res.code}).")
             }
-            res.body?.string() ?: throw IllegalStateException("Empty catalog response.")
+            val body = res.body ?: throw IllegalStateException("Empty catalog response.")
+            SharedHttpPool.readBoundedUtf8(body, maxBytes = 4 * 1024 * 1024)
         }
 
-        val data = JSONObject(bodyStr).optJSONArray("data")
-            ?: throw IllegalStateException("${provider.serviceName} returned an unexpected model catalog.")
+        val data = try {
+            JSONObject(bodyStr).optJSONArray("data")
+        } catch (_: Exception) {
+            null
+        } ?: throw IllegalStateException("${provider.serviceName} returned an unexpected model catalog.")
 
         when (provider) {
             ProviderId.OPENROUTER -> parseRouterCatalog(data, ProviderId.OPENROUTER, requireAudio = false)
@@ -85,7 +93,7 @@ class ModelCatalogFetcher(
         val seen = HashSet<String>()
         for (i in 0 until data.length()) {
             val m = data.optJSONObject(i) ?: continue
-            val id = m.optString("id").trim()
+            val id = m.optStringSafe("id").trim()
             if (!ProviderCatalog.isValidModelId(provider, id) || id.endsWith(":batch")) continue
             val arch = m.optJSONObject("architecture")
             val inputMods = arch?.optJSONArray("input_modalities")
@@ -105,7 +113,7 @@ class ModelCatalogFetcher(
         val seen = HashSet<String>()
         for (i in 0 until data.length()) {
             val m = data.optJSONObject(i) ?: continue
-            val id = m.optString("id").trim()
+            val id = m.optStringSafe("id").trim()
             if (!ProviderCatalog.isValidModelId(ProviderId.TRUSTEDROUTER, id) || id.endsWith(":batch")) continue
             val arch = m.optJSONObject("architecture")
             val inputMods = arch?.optJSONArray("input_modalities")
@@ -125,9 +133,9 @@ class ModelCatalogFetcher(
         val seen = HashSet<String>()
         for (i in 0 until data.length()) {
             val m = data.optJSONObject(i) ?: continue
-            val id = m.optString("id").trim()
+            val id = m.optStringSafe("id").trim()
             if (!ProviderCatalog.isValidModelId(ProviderId.VERCEL, id) || BATCH_SUFFIX.containsMatchIn(id)) continue
-            if (m.optString("type") != "language") continue
+            if (m.optStringSafe("type") != "language") continue
             val mods = m.optJSONObject("modalities")
             if (!jsonArrayContains(mods?.optJSONArray("input"), "image")) continue
             if (!jsonArrayContains(mods?.optJSONArray("output"), "text")) continue
@@ -148,10 +156,10 @@ class ModelCatalogFetcher(
         val seen = HashSet<String>()
         for (i in 0 until data.length()) {
             val m = data.optJSONObject(i) ?: continue
-            val id = m.optString("id").trim()
+            val id = m.optStringSafe("id").trim()
             if (!ProviderCatalog.isValidModelId(ProviderId.DEEPSEEK, id)) continue
             val mods = m.optJSONArray("input_modalities")
-            if (mods != null && !jsonArrayContains(mods, "image")) continue
+            if (!jsonArrayContains(mods, "image")) continue
             if (seen.add(id)) out.add(CatalogModel(id = id))
         }
         return out.sortedBy { it.id }

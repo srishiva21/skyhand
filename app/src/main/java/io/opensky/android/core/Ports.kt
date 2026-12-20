@@ -11,6 +11,7 @@ interface UiController {
     val isConnected: Boolean
     fun currentPackageName(): String?
     fun screenSize(): Pair<Int, Int>
+    fun screenDensity(): Float = 1f
     fun captureControlList(namedSearch: Boolean = false): List<ControlMap.UiControl>
     suspend fun awaitPackageChange(prevPkg: String?, timeoutMs: Long = 1500L): Boolean
     fun clickNativeControl(nativeId: String): Boolean
@@ -32,6 +33,7 @@ interface UiController {
 interface ScreenSource {
     val isActive: Boolean
     fun latestThumb(): ScreenThumb?
+    fun clearCachedFrames() {}
     suspend fun captureFreshJpeg(timeoutMs: Long = 200L): ByteArray?
     suspend fun copyRegionToClipboard(nx: Int, ny: Int, nw: Int, nh: Int): String
     suspend fun recordSilentClip(seconds: Int): String
@@ -50,6 +52,7 @@ interface SystemLauncher {
 }
 
 interface SpeechOutput {
+    val isSpeaking: Boolean get() = false
     fun speak(text: String, language: String = "auto")
     fun stop()
 }

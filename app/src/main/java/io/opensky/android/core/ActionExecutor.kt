@@ -8,7 +8,10 @@ import io.opensky.android.controls.ControlMap
 import io.opensky.android.controls.NumberCommand
 import io.opensky.android.controls.NumberedControls
 import io.opensky.android.rag.LocalRagStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.net.URLEncoder
 
 /**
@@ -23,8 +26,11 @@ class ActionExecutor(
     private val actionGuard: ActionGuard,
     private val numberedControls: NumberedControls,
     private val ragStoreProvider: () -> LocalRagStore?,
-    private val overlayBridgeProvider: () -> OverlayBridge?
+    private val overlayBridgeProvider: () -> OverlayBridge?,
+    private val timerScope: CoroutineScope? = null
 ) {
+    private var numbersHideJob: Job? = null
+
     suspend fun handleNumberCommand(cmd: NumberCommand): String {
         if (!uiController.isConnected) {
             return "Turn on Accessibility to use numbered buttons."
@@ -33,32 +39,45 @@ class ActionExecutor(
             NumberCommand.Show -> {
                 val (w, h) = uiController.screenSize()
                 val controls = uiController.captureControlList()
-                val layout = numberedControls.start(controls, w, h)
+                val layout = numberedControls.start(controls, w, h, uiController.screenDensity())
                 if (layout.points.isEmpty()) {
                     "No supported buttons found on this screen."
                 } else {
                     overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.ShowNumbers(layout.points))
+                    numbersHideJob?.cancel()
+                    numbersHideJob = timerScope?.launch {
+                        delay(NumberedControls.LIFETIME_MS)
+                        if (!numberedControls.isActive) {
+                            overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.HideNumbers)
+                        }
+                    }
                     "Say or type “click 1” or “hide numbers”."
                 }
             }
             NumberCommand.Hide -> {
+                numbersHideJob?.cancel()
                 numberedControls.clear()
                 overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.HideNumbers)
                 "Numbers hidden."
             }
             NumberCommand.Invalid -> {
+                numbersHideJob?.cancel()
                 numberedControls.clear()
                 overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.HideNumbers)
                 "No matching number. Try “show numbers”."
             }
             is NumberCommand.Pick -> {
+                numbersHideJob?.cancel()
                 val chosen = numberedControls.consume(cmd.number)
                 overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.HideNumbers)
                 if (chosen == null) return "No matching number. Try “show numbers”."
+                actionGuard.observe(shareControls = false)
                 val step = ActionStep(action = "click", x = chosen.x, y = chosen.y)
                 val pre = actionGuard.before(step, forceReview = true, pinnedControl = chosen)
                 overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.MovePointer(chosen.x, chosen.y))
                 val ok = uiController.clickNativeControl(chosen.nativeId) || uiController.tap(chosen.x, chosen.y)
+                delay(110)
+                screenSource.captureFreshJpeg(160L)
                 actionGuard.after(step, pre)
                 if (ok) "Clicked #${cmd.number} (${chosen.name})" else "Couldn’t click #${cmd.number}"
             }
@@ -66,23 +85,36 @@ class ActionExecutor(
     }
 
     suspend fun executeWorkflow(steps: List<WorkflowStore.WorkflowStep>): String {
+        var expectedPkg: String? = null
         for (ws in steps) {
             when (ws.kind) {
                 "wait" -> delay(400)
                 "wait_for", "expect" -> {
                     val label = ws.label ?: throw IllegalStateException("Missing control label.")
-                    val deadline = System.currentTimeMillis() + if (ws.kind == "wait_for") 4000L else 50L
+                    val deadline = System.currentTimeMillis() + if (ws.kind == "wait_for") 4000L else 250L
                     var found: ControlMap.UiControl? = null
                     while (System.currentTimeMillis() <= deadline) {
+                        val curPkg = uiController.currentPackageName()
+                        if (expectedPkg != null && curPkg != null && curPkg != expectedPkg) {
+                            throw IllegalStateException("Paused · The target app changed during shortcut.")
+                        }
                         val list = uiController.captureControlList(namedSearch = true)
                         found = ControlMap.findLabel(list, ControlMap.PointQuery(label))
-                        if (found != null) break
+                        if (found != null) {
+                            if (expectedPkg == null) expectedPkg = curPkg
+                            break
+                        }
                         delay(150)
                     }
                     if (found == null) throw IllegalStateException("Expected “$label” on screen.")
                 }
                 "click_label" -> {
                     val label = ws.label ?: throw IllegalStateException("Missing control label.")
+                    val curPkg = uiController.currentPackageName()
+                    if (expectedPkg != null && curPkg != null && curPkg != expectedPkg) {
+                        throw IllegalStateException("Paused · The target app changed during shortcut.")
+                    }
+                    actionGuard.observe(shareControls = false)
                     val list = uiController.captureControlList(namedSearch = true)
                     val match = ControlMap.findLabel(list, ControlMap.PointQuery(label))
                         ?: throw IllegalStateException("Expected one matching button “$label”.")
@@ -91,14 +123,24 @@ class ActionExecutor(
                     overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.MovePointer(match.x, match.y))
                     if (!uiController.clickNativeControl(match.nativeId)) uiController.tap(match.x, match.y)
                     delay(120)
+                    screenSource.captureFreshJpeg(160L)
                     val post = actionGuard.after(clickStep, pre)
                     if (!post.changed) return "Couldn’t confirm the result. Shortcut paused."
+                    expectedPkg = uiController.currentPackageName() ?: expectedPkg
                 }
                 "local" -> {
                     val s = ws.step ?: continue
+                    actionGuard.observe(shareControls = false)
                     val pre = actionGuard.before(s)
+                    val prevPkg = if (s.action in APP_SWITCH_ACTIONS) uiController.currentPackageName() else null
                     executeSingleStep(s, bypassApproval = true, preControl = pre.control)
-                    delay(100)
+                    if (s.action in APP_SWITCH_ACTIONS) {
+                        uiController.awaitPackageChange(prevPkg, timeoutMs = 1500L)
+                        expectedPkg = uiController.currentPackageName()
+                    } else {
+                        delay(110)
+                    }
+                    screenSource.captureFreshJpeg(160L)
                     val post = actionGuard.after(s, pre)
                     if (!post.changed) return "Couldn’t confirm the result. Shortcut paused."
                 }
@@ -112,19 +154,17 @@ class ActionExecutor(
         val outputs = mutableListOf<String>()
         for ((idx, step) in validated.withIndex()) {
             val pre = actionGuard.before(step)
-            val prevPkg = if (step.action in setOf("open", "open_url", "youtube_search")) {
-                uiController.currentPackageName()
-            } else null
+            val prevPkg = if (step.action in APP_SWITCH_ACTIONS) uiController.currentPackageName() else null
             val result = executeSingleStep(step, bypassApproval = true, preControl = pre.control)
             outputs.add(result)
 
             if (step.isMutating()) {
-                if (step.action in setOf("open", "open_url", "youtube_search")) {
+                if (step.action in APP_SWITCH_ACTIONS) {
                     uiController.awaitPackageChange(prevPkg, timeoutMs = 1500L)
                 } else {
                     delay(110)
                 }
-                screenSource.captureFreshJpeg(180L)
+                screenSource.captureFreshJpeg(160L)
                 val post = actionGuard.after(step, pre)
                 if (!post.changed && !post.warningNote.isNullOrBlank()) {
                     outputs.add(post.warningNote)
@@ -143,13 +183,17 @@ class ActionExecutor(
         bypassApproval: Boolean,
         preControl: ControlMap.UiControl? = null
     ): String {
-        val pre = if (!bypassApproval) actionGuard.before(step) else null
+        val pre = if (!bypassApproval) {
+            actionGuard.observe(shareControls = false)
+            actionGuard.before(step)
+        } else null
         val resolvedControl = preControl ?: pre?.control
 
-        return when (step.action) {
-            "wait" -> {
-                delay(400)
-                "Waited"
+        val result = when (step.action) {
+            "wait" -> { delay(400); "Waited" }
+            "move" -> {
+                overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.MovePointer(step.x ?: 500, step.y ?: 500))
+                "Moved pointer"
             }
             "label" -> {
                 overlayBridgeProvider()?.dispatchVisual(
@@ -207,7 +251,15 @@ class ActionExecutor(
                     "scroll" -> if (uiController.scrollBy(step.dy ?: 600)) "Scrolled" else "Scroll failed"
                     "swipe" -> if (uiController.swipe(step.x ?: 500, step.y ?: 700, step.x2 ?: 500, step.y2 ?: 300)) "Swiped" else "Swipe failed"
                     "press" -> if (uiController.pressChord(step.text.orEmpty())) "Pressed ${step.text}" else "Shortcut unsupported on this view"
-                    "tap_text" -> if (uiController.tapText(step.text.orEmpty())) "Tapped ${step.text}" else "Couldn’t find ${step.text}"
+                    "tap_text" -> {
+                        val ok = if (resolvedControl != null) {
+                            overlayBridgeProvider()?.dispatchVisual(VisualOverlayCommand.MovePointer(resolvedControl.x, resolvedControl.y))
+                            uiController.clickNativeControl(resolvedControl.nativeId) || uiController.tap(resolvedControl.x, resolvedControl.y)
+                        } else {
+                            uiController.tapText(step.text.orEmpty())
+                        }
+                        if (ok) "Tapped ${step.text}" else "Couldn’t find ${step.text}"
+                    }
                     "click", "click_id" -> {
                         val tx = resolvedControl?.x ?: step.x ?: 500
                         val ty = resolvedControl?.y ?: step.y ?: 500
@@ -230,16 +282,22 @@ class ActionExecutor(
                     }
                     "type" -> {
                         val ok = uiController.typeText(step.text.orEmpty(), resolvedControl, step.submit)
-                        if (ok) {
-                            actionGuard.recordTyped(step.text.orEmpty())
-                            "Typed text"
-                        } else {
-                            "No editable text field focused."
-                        }
+                        if (ok) "Typed text" else "No editable text field focused."
                     }
                     else -> "Unsupported action"
                 }
             }
         }
+        // Record typed text when running standalone single-step (outside executeValidatedSteps)
+        if (pre != null && step.isMutating()) {
+            if (step.action == "type" && result == "Typed text" && !step.text.isNullOrEmpty()) {
+                actionGuard.recordTyped(step.text)
+            }
+        }
+        return result
+    }
+
+    private companion object {
+        val APP_SWITCH_ACTIONS = setOf("open", "open_url", "youtube_search", "set_alarm", "set_timer", "calendar_event", "dial_contact")
     }
 }

@@ -132,13 +132,13 @@ class StreamingAndLiveWireTest {
     }
 
     @Test
-    fun geminiLiveWireUsesHeaderAuthOrderedTurnsAndInlineToolJpeg() {
+    fun geminiLiveWireUsesQueryKeyAuthOrderedTurnsAndInlineToolJpeg() {
         val wire = GeminiLiveWire.googleDirect(
             apiKey = "AIzaSyTestLiveKey1234",
             model = "gemini-2.5-flash-native-audio-preview-12-2025"
         )
-        assertFalse("API key must not be in WebSocket URL", wire.url.contains("AIzaSy"))
-        assertEquals("AIzaSyTestLiveKey1234", wire.headers["x-goog-api-key"])
+        assertTrue("Google Live BidiGenerateContent WS requires ?key= auth", wire.url.contains("?key=AIzaSyTestLiveKey1234"))
+        assertTrue("Google Live WS must not send unsupported x-goog-api-key header", wire.headers.isEmpty())
 
         val setupJson = JSONObject(wire.setupMessage("handle_1"))
         val setup = setupJson.getJSONObject("setup")
@@ -352,7 +352,7 @@ class StreamingAndLiveWireTest {
     @Test
     fun baseInstructionsExposeAndroidPowerToolsAndLiveBackgroundCaptureDoesNotFlickerOverlay() = runTest {
         // Verify LLM instructions expose all Android 1-step power tools & capture actions
-        for (tool in listOf("set_alarm", "set_timer", "flashlight", "dial", "calendar_event", "copy_region", "record")) {
+        for (tool in listOf("set_alarm", "set_timer", "toggle_flashlight", "dial_contact", "calendar_event", "copy_region", "record")) {
             assertTrue("BASE_INSTRUCTIONS missing $tool", ChatCompletionsClient.BASE_INSTRUCTIONS.contains(tool))
         }
 

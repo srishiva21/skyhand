@@ -1,7 +1,9 @@
 package io.opensky.android.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -18,6 +20,9 @@ import io.opensky.android.providers.ConnectionTester
 import io.opensky.android.ui.UiKit.dp
 import io.opensky.android.voice.OnDeviceSpeechEngine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * 6-step guided onboarding flow designed to take a new user from install to their first command
@@ -48,10 +53,31 @@ class SetupWizardView(
     private var step: Int = engine.configStore.get().setupStep.coerceIn(0, 5)
     private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var voiceTrialPassed = false
+    private var lastMicGranted = actions.hasMicPermission()
+    private var voiceLevelJob: Job? = null
 
     fun view(): View { render(); return root }
     fun refresh() = render()
-    fun cancelTrials() { try { engine.onDeviceSpeech.stop() } catch (_: Exception) {} }
+
+    /** Refreshes permission-only steps on onResume without wiping Step 3 AI key/server inputs. */
+    fun refreshPermissionsOnly() {
+        when (step) {
+            1 -> {
+                val nowMic = actions.hasMicPermission()
+                if (nowMic != lastMicGranted) {
+                    lastMicGranted = nowMic
+                    render()
+                }
+            }
+            3 -> render()
+        }
+    }
+
+    fun cancelTrials() {
+        voiceLevelJob?.cancel()
+        voiceLevelJob = null
+        try { engine.onDeviceSpeech.stop() } catch (_: Exception) {}
+    }
 
     private fun goToStep(next: Int) {
         cancelTrials()
@@ -132,6 +158,7 @@ class SetupWizardView(
         })
 
         val hasMic = actions.hasMicPermission()
+        lastMicGranted = hasMic
         val trialStatus = UiKit.caption(
             context,
             if (voiceTrialPassed) "✓ Heard “Scroll down” — local voice is ready."
@@ -148,11 +175,18 @@ class SetupWizardView(
         }
         card.addView(wave)
 
+        @SuppressLint("ClickableViewAccessibility")
         val demoList = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, context.dp(104)
             ).apply { bottomMargin = context.dp(10) }
             setBackgroundColor(DesignTokens.Color.WELL)
+            setOnTouchListener { v, ev ->
+                if (ev.action == MotionEvent.ACTION_DOWN || ev.action == MotionEvent.ACTION_MOVE) {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                false
+            }
             val inner = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPaddingRelative(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
@@ -172,18 +206,25 @@ class SetupWizardView(
             })
         } else {
             card.addView(UiKit.accentButton(context, context.getString(R.string.setup_mic_try)) {
+                if (engine.uiState.value.running) engine.stopSession()
+                voiceLevelJob?.cancel()
+                voiceLevelJob = scope.launch(Dispatchers.Main) {
+                    engine.onDeviceSpeech.voiceLevel.collect { lvl ->
+                        wave.setVoiceState(engine.onDeviceSpeech.isListening, lvl)
+                    }
+                }
                 trialStatus.text = I18n.tr("status.listening")
                 engine.onDeviceSpeech.start(
                     language = "auto",
                     continuous = false,
                     isFastComplete = { p -> CommandParser.parseLocal(p)?.action == "scroll" },
                     listener = object : OnDeviceSpeechEngine.Listener {
-                        override fun onReady() = wave.setVoiceState(true, 0.35f)
+                        override fun onReady() = wave.setVoiceState(true, 0.25f)
                         override fun onPartial(text: String) {
                             trialStatus.text = context.getString(R.string.home_hearing_fmt, text)
-                            wave.setVoiceState(true, 0.65f)
                         }
                         override fun onFinal(text: String) {
+                            voiceLevelJob?.cancel(); voiceLevelJob = null
                             wave.setVoiceState(false, 0f)
                             if (CommandParser.parseLocal(text)?.action == "scroll") {
                                 demoList.smoothScrollBy(0, context.dp(150))
@@ -192,8 +233,12 @@ class SetupWizardView(
                                 trialStatus.text = "✓ Scrolled locally."
                             } else trialStatus.text = "Heard “$text”. Try “Scroll down”."
                         }
-                        override fun onMissed() { wave.setVoiceState(false, 0f) }
+                        override fun onMissed() {
+                            voiceLevelJob?.cancel(); voiceLevelJob = null
+                            wave.setVoiceState(false, 0f)
+                        }
                         override fun onError(message: String) {
+                            voiceLevelJob?.cancel(); voiceLevelJob = null
                             wave.setVoiceState(false, 0f); trialStatus.text = message
                         }
                     }
@@ -264,7 +309,8 @@ class SetupWizardView(
             val risk = CostClassifier.classify(step)
             val hand = CostClassifier.needsPhysicalTap(step, risk, null)
             feedback.setTextColor(DesignTokens.Color.WARN)
-            feedback.text = "✓ Flagged as payment — physical finger tap required ($hand)"
+            feedback.text = if (hand) "✓ Flagged as payment — physical finger tap required."
+            else "✓ Flagged as payment."
         })
 
         card.addView(UiKit.primaryButton(context, context.getString(R.string.btn_continue)) { goToStep(5) })

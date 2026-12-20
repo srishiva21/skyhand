@@ -19,6 +19,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -31,6 +32,7 @@ import io.opensky.android.controls.ApprovalOutcome
 import io.opensky.android.controls.ApprovalProposal
 import io.opensky.android.controls.FrameDiffer
 import io.opensky.android.core.BarMode
+import io.opensky.android.core.DiagnosticsLog
 import io.opensky.android.core.EngineUiState
 import io.opensky.android.core.OpenSkyEngine
 import io.opensky.android.core.OverlayBridge
@@ -53,6 +55,9 @@ class SkyOverlayService : Service(), OverlayBridge {
     companion object {
         const val ACTION_START = "io.opensky.android.action.START_OVERLAY"
         const val ACTION_STOP = "io.opensky.android.action.STOP_OVERLAY"
+        const val EXTRA_START_SESSION = "io.opensky.android.extra.START_SESSION"
+        const val EXTRA_START_LISTENING = "io.opensky.android.extra.START_LISTENING"
+        const val EXTRA_TOGGLE_MIC_IF_RUNNING = "io.opensky.android.extra.TOGGLE_MIC_IF_RUNNING"
         private const val NOTIFICATION_ID = 23
         private const val WAKELOCK_RENEW_MS = 45 * 60 * 1000L
         const val IDLE_LOCK_RELEASE_MS = 3 * 60 * 1000L
@@ -68,8 +73,11 @@ class SkyOverlayService : Service(), OverlayBridge {
     private var wakeLockJob: Job? = null
     private var idleLockReleaseJob: Job? = null
     private var stateObserverJob: Job? = null
+    private var voiceLevelJob: Job? = null
     private var pointerOverlay: PointerOverlay? = null
     private var approvalOverlay: ApprovalOverlay? = null
+    @Volatile private var destroyed = false
+    @Volatile private var cachedPillNormRect: FrameDiffer.NormArea? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -79,15 +87,29 @@ class SkyOverlayService : Service(), OverlayBridge {
             return START_NOT_STICKY
         }
 
-        startForegroundNotification()
-        acquireAndScheduleLocks()
+        if (!startForegroundNotification()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        scheduleLockRenewal()
 
         if (pointerOverlay == null) pointerOverlay = PointerOverlay(this)
         if (approvalOverlay == null) approvalOverlay = ApprovalOverlay(this)
 
         attachOverlayIfPermitted()
-        OpenSkyEngine.getInstance(applicationContext).attachOverlayBridge(this)
-        observeEngineState()
+        val engine = OpenSkyEngine.getInstance(applicationContext)
+        engine.attachOverlayBridge(this)
+        observeEngineState(engine)
+
+        if (intent?.getBooleanExtra(EXTRA_START_SESSION, false) == true) {
+            val listen = intent.getBooleanExtra(EXTRA_START_LISTENING, true)
+            val toggleIfRunning = intent.getBooleanExtra(EXTRA_TOGGLE_MIC_IF_RUNNING, false)
+            if (engine.uiState.value.running && toggleIfRunning) {
+                engine.toggleMic()
+            } else if (!engine.uiState.value.running) {
+                engine.startSession(startListeningImmediately = listen)
+            }
+        }
         return START_NOT_STICKY
     }
 
@@ -99,9 +121,12 @@ class SkyOverlayService : Service(), OverlayBridge {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         pillView?.clampToScreen()
+        refreshCachedPillRect()
+        pointerOverlay?.apply(VisualOverlayCommand.HideNumbers)
+        OpenSkyEngine.getInstance(applicationContext).numberedControls.clear()
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(): Boolean {
         val channelId = "skyhand_live_agent"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -123,7 +148,7 @@ class SkyOverlayService : Service(), OverlayBridge {
             .setContentText(getString(R.string.notif_active_body))
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openAppIntent)
-            .addAction(Notification.Action.Builder(null, getString(R.string.btn_close), stopIntent).build())
+            .addAction(Notification.Action.Builder(null, getString(R.string.btn_stop), stopIntent).build())
             .setOngoing(true)
             .build()
 
@@ -132,32 +157,42 @@ class SkyOverlayService : Service(), OverlayBridge {
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else fgsType
 
-        try {
+        return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, withMic)
+            true
         } catch (_: SecurityException) {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+                true
+            } catch (e: Exception) {
+                DiagnosticsLog.record("OVERLAY", "Foreground service blocked: ${e.message}")
+                false
+            }
+        } catch (e: Exception) {
+            DiagnosticsLog.record("OVERLAY", "Foreground service start failed: ${e.message}")
+            false
         }
     }
 
-    private fun acquireAndScheduleLocks() {
-        acquireLocksOnce()
+    private fun scheduleLockRenewal() {
         wakeLockJob?.cancel()
-        wakeLockJob = serviceScope.launch(Dispatchers.Default) {
-            while (isActive) {
+        wakeLockJob = serviceScope.launch {
+            while (isActive && !destroyed) {
                 delay(WAKELOCK_RENEW_MS)
                 val st = OpenSkyEngine.getInstance(applicationContext).uiState.value
-                if (isSessionActivelyWorking(st)) acquireLocksOnce()
+                if (st.running && isSessionActivelyWorking(st)) acquireLocksOnce()
             }
         }
     }
 
     private fun isSessionActivelyWorking(st: EngineUiState): Boolean =
-        st.micActive || st.mode == BarMode.WORKING || st.mode == BarMode.CONNECTING || st.mode == BarMode.ASKING
+        st.running && (st.micActive || st.mode == BarMode.WORKING || st.mode == BarMode.CONNECTING || st.mode == BarMode.ASKING)
 
     private fun needsWifiLock(): Boolean =
         OpenSkyEngine.getInstance(applicationContext).configStore.get().provider != ProviderId.LOCAL_ONLY
 
     private fun updateLockPowerPolicy(st: EngineUiState) {
+        if (destroyed) return
         if (isSessionActivelyWorking(st)) {
             idleLockReleaseJob?.cancel()
             idleLockReleaseJob = null
@@ -167,7 +202,7 @@ class SkyOverlayService : Service(), OverlayBridge {
             } else if (!needWifi && wifiLock?.isHeld == true) {
                 try { wifiLock?.release() } catch (_: Exception) {}
             }
-        } else if (idleLockReleaseJob == null) {
+        } else if (idleLockReleaseJob == null && (wakeLock?.isHeld == true || wifiLock?.isHeld == true)) {
             idleLockReleaseJob = serviceScope.launch {
                 delay(IDLE_LOCK_RELEASE_MS)
                 val latest = OpenSkyEngine.getInstance(applicationContext).uiState.value
@@ -178,6 +213,7 @@ class SkyOverlayService : Service(), OverlayBridge {
     }
 
     private fun acquireLocksOnce() {
+        if (destroyed) return
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (wakeLock == null) {
@@ -211,6 +247,39 @@ class SkyOverlayService : Service(), OverlayBridge {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
+    private fun realDisplaySize(): Pair<Int, Int> {
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.currentWindowMetrics.bounds
+            b.width() to b.height()
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    private fun refreshCachedPillRect() {
+        val view = pillView?.rootContainer ?: run {
+            cachedPillNormRect = null
+            return
+        }
+        if (view.width <= 0 || view.height <= 0 || view.visibility != View.VISIBLE) {
+            cachedPillNormRect = null
+            return
+        }
+        val (w, h) = realDisplaySize()
+        if (w <= 0 || h <= 0) return
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        val nx = ((loc[0] * 1000) / w).coerceIn(0, 1000)
+        val ny = ((loc[1] * 1000) / h).coerceIn(0, 1000)
+        val nw = ((view.width * 1000) / w).coerceIn(1, 1000 - nx)
+        val nh = ((view.height * 1000) / h).coerceIn(1, 1000 - ny)
+        cachedPillNormRect = FrameDiffer.NormArea(nx, ny, nw, nh)
+    }
+
     private fun attachOverlayIfPermitted() {
         if (pillView != null || !Settings.canDrawOverlays(this)) return
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -241,8 +310,11 @@ class SkyOverlayService : Service(), OverlayBridge {
             onMicClick = { engine.toggleMic() },
             onStopClick = {
                 val st = engine.uiState.value
-                if (st.mode == BarMode.WORKING || st.mode == BarMode.ASKING) {
+                val interruptible = st.mode == BarMode.WORKING || st.mode == BarMode.ASKING ||
+                    st.mode == BarMode.CONNECTING || st.mode == BarMode.LISTENING || st.micActive
+                if (interruptible) {
                     engine.interruptCurrentTask()
+                    if (engine.uiState.value.micActive) engine.toggleMic()
                 } else {
                     engine.stopSession()
                     stopService(Intent(this, ScreenCaptureService::class.java))
@@ -255,20 +327,22 @@ class SkyOverlayService : Service(), OverlayBridge {
                 }
                 try { startActivity(open) } catch (_: Exception) {}
             },
-            onSubmitQuickCommand = { cmd -> engine.submitTextCommand(cmd) }
+            onSubmitQuickCommand = { cmd -> engine.submitTextCommand(cmd) },
+            onPositionChanged = { refreshCachedPillRect() }
         )
+
+        pill.rootContainer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            refreshCachedPillRect()
+        }
 
         try {
             wm.addView(pill.rootContainer, params)
             pillView = pill
-            if (!engine.configStore.get().pillTipShown) {
-                engine.configStore.updateSettings { it.copy(pillTipShown = true) }
-            }
+            pill.rootContainer.post { refreshCachedPillRect() }
         } catch (_: Exception) {}
     }
 
-    private fun observeEngineState() {
-        val engine = OpenSkyEngine.getInstance(applicationContext)
+    private fun observeEngineState(engine: OpenSkyEngine) {
         stateObserverJob?.cancel()
         stateObserverJob = serviceScope.launch {
             engine.uiState.collect { st ->
@@ -276,25 +350,21 @@ class SkyOverlayService : Service(), OverlayBridge {
                 updateLockPowerPolicy(st)
             }
         }
+        voiceLevelJob?.cancel()
+        voiceLevelJob = serviceScope.launch {
+            engine.voiceLevel.collect { lvl ->
+                val st = engine.uiState.value
+                pillView?.updateVoiceLevel(st.micActive && st.mode == BarMode.LISTENING, lvl)
+            }
+        }
     }
 
-    override fun currentPillNormRect(): FrameDiffer.NormArea? {
-        val view = pillView?.rootContainer ?: return null
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        val w = resources.displayMetrics.widthPixels
-        val h = resources.displayMetrics.heightPixels
-        if (w <= 0 || h <= 0 || view.width <= 0 || view.height <= 0) return null
-        val nx = ((loc[0] * 1000) / w).coerceIn(0, 1000)
-        val ny = ((loc[1] * 1000) / h).coerceIn(0, 1000)
-        val nw = ((view.width * 1000) / w).coerceIn(1, 1000 - nx)
-        val nh = ((view.height * 1000) / h).coerceIn(1, 1000 - ny)
-        return FrameDiffer.NormArea(nx, ny, nw, nh)
-    }
+    override fun currentPillNormRect(): FrameDiffer.NormArea? = cachedPillNormRect
 
     override fun setOverlayVisibleForCapture(visible: Boolean) {
         mainHandler.post {
             pillView?.rootContainer?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+            if (visible) refreshCachedPillRect()
         }
         pointerOverlay?.setTemporarilyHidden(!visible)
     }
@@ -307,6 +377,8 @@ class SkyOverlayService : Service(), OverlayBridge {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        destroyed = true
+        cachedPillNormRect = null
         OpenSkyEngine.getInstance(applicationContext).detachOverlayBridge(this)
         serviceScope.cancel()
         approvalOverlay?.cancelActive()

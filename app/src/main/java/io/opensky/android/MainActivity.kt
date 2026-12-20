@@ -1,17 +1,11 @@
 package io.opensky.android
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.View
 import android.widget.LinearLayout
@@ -19,7 +13,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,12 +20,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import io.opensky.android.accessibility.SkyAccessibilityService
 import io.opensky.android.capture.ScreenCaptureService
+import io.opensky.android.core.BarMode
 import io.opensky.android.core.OpenSkyEngine
 import io.opensky.android.design.DesignTokens
 import io.opensky.android.overlay.SkyOverlayService
 import io.opensky.android.providers.ConnectionTester
 import io.opensky.android.providers.ModelCatalogFetcher
-import io.opensky.android.rag.RagBm25Engine
+import io.opensky.android.ui.ActivityHelpers
 import io.opensky.android.ui.MainViewModel
 import io.opensky.android.ui.SetupWizardView
 import io.opensky.android.ui.UiKit
@@ -46,7 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Skyhand MainActivity shell (<260 LOC) hosting MainViewModel, SetupWizardView,
+ * Skyhand MainActivity shell hosting MainViewModel, SetupWizardView,
  * and the four modular screen controllers (Home, Your AI, Safety, Memory).
  */
 class MainActivity : AppCompatActivity() {
@@ -61,6 +55,7 @@ class MainActivity : AppCompatActivity() {
 
     private var setupWizard: SetupWizardView? = null
     private var homeScreen: HomeScreen? = null
+    private var safetyScreen: SafetyScreen? = null
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -71,8 +66,11 @@ class MainActivity : AppCompatActivity() {
                 putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(ScreenCaptureService.EXTRA_DATA, data)
             }
-            ContextCompat.startForegroundService(this, intent)
-            rootContainer.postDelayed({ refreshCurrentView() }, 350L)
+            try {
+                ContextCompat.startForegroundService(this, intent)
+            } catch (e: Exception) {
+                showNotice(getString(R.string.safety_perm_screen), e.message ?: "Could not start Screen Vision.")
+            }
         }
     }
 
@@ -86,15 +84,28 @@ class MainActivity : AppCompatActivity() {
         viewModel = ViewModelProvider(this)[MainViewModel::class.java]
         buildShell()
         observeEngine()
+        ScreenCaptureService.onRunningChanged = {
+            runOnUiThread { if (!isFinishing && !isDestroyed) refreshPermissionsInPlace() }
+        }
         renderScreen()
     }
 
     override fun onResume() {
         super.onResume()
-        refreshCurrentView()
+        refreshPermissionsInPlace()
+        if (engine.uiState.value.running && Settings.canDrawOverlays(this)) {
+            val reattach = Intent(this, SkyOverlayService::class.java).apply { action = SkyOverlayService.ACTION_START }
+            try { ContextCompat.startForegroundService(this, reattach) } catch (_: Exception) {}
+        }
+    }
+
+    override fun onPause() {
+        setupWizard?.cancelTrials()
+        super.onPause()
     }
 
     override fun onDestroy() {
+        ScreenCaptureService.onRunningChanged = null
         setupWizard?.cancelTrials()
         super.onDestroy()
     }
@@ -108,7 +119,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
             view.setPadding(basePad + bars.left, basePad + bars.top, basePad + bars.right, basePad + bars.bottom)
             insets
         }
@@ -119,7 +134,7 @@ class MainActivity : AppCompatActivity() {
         }
         headerRow.addView(TextView(this).apply {
             text = "${getString(R.string.app_header_title)}  v${BuildConfig.VERSION_NAME}"
-            textSize = 22f
+            textSize = DesignTokens.TextSizeSp.TITLE
             setTextColor(DesignTokens.Color.TEXT)
             paint.isFakeBoldText = true
             letterSpacing = 0.08f
@@ -149,12 +164,22 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             engine.uiState.collect { st -> homeScreen?.bindLiveState(st) }
         }
+        lifecycleScope.launch {
+            engine.voiceLevel.collect { lvl ->
+                val st = engine.uiState.value
+                homeScreen?.updateVoiceLevel(st.micActive && st.mode == BarMode.LISTENING, lvl)
+            }
+        }
     }
 
-    private fun refreshCurrentView() {
-        if (!engine.configStore.get().setupDone) setupWizard?.refresh()
-        else if (viewModel.activeTab == 0 || viewModel.activeTab == 2) renderTabContent()
-        else homeScreen?.bindLiveState(engine.uiState.value)
+    private fun refreshPermissionsInPlace() {
+        if (!engine.configStore.get().setupDone) {
+            setupWizard?.refreshPermissionsOnly()
+        } else {
+            homeScreen?.refreshPermissions()
+            homeScreen?.bindLiveState(engine.uiState.value)
+            safetyScreen?.refreshPermissions()
+        }
     }
 
     private fun renderScreen() {
@@ -162,26 +187,25 @@ class MainActivity : AppCompatActivity() {
             tabBar.visibility = View.GONE
             contentSlot.removeAllViews()
             homeScreen = null
+            safetyScreen = null
             val wizard = SetupWizardView(
                 context = this,
                 engine = engine,
                 scope = lifecycleScope,
                 actions = object : SetupWizardView.HostActions {
-                    override fun hasMicPermission() = checkMicPermission()
-                    override fun requestMicPermission() = askRuntimePermissions()
+                    override fun hasMicPermission() = ActivityHelpers.hasMicPermission(this@MainActivity)
+                    override fun requestMicPermission() = ActivityHelpers.askRuntimePermissions(this@MainActivity)
                     override fun hasOverlayPermission() = Settings.canDrawOverlays(this@MainActivity)
-                    override fun openOverlaySettings() = launchOverlaySettings()
+                    override fun openOverlaySettings() = ActivityHelpers.openOverlaySettings(this@MainActivity) { showNotice(getString(R.string.safety_perm_overlay), it) }
                     override fun hasAccessibilityPermission() = SkyAccessibilityService.instance != null
-                    override fun openAccessibilitySettings() = launchAccessibilitySettings()
+                    override fun openAccessibilitySettings() = ActivityHelpers.openAccessibilitySettings(this@MainActivity) { showNotice(getString(R.string.safety_perm_acc), it) }
                     override fun hasScreenVision() = ScreenCaptureService.isRunning
                     override fun requestScreenVision() = launchScreenCapturePrompt()
-                    override fun hasBatteryUnrestricted() = isBatteryUnrestricted()
-                    override fun openBatterySettings() = launchBatterySettings()
-                    override fun openAppInfoSettings() = launchAppInfoSettings()
+                    override fun hasBatteryUnrestricted() = ActivityHelpers.isBatteryUnrestricted(this@MainActivity)
+                    override fun openBatterySettings() = ActivityHelpers.openBatterySettings(this@MainActivity) { showNotice(getString(R.string.safety_perm_battery), it) }
+                    override fun openAppInfoSettings() = ActivityHelpers.openAppInfoSettings(this@MainActivity) { showNotice(getString(R.string.tab_safety), it) }
                     override fun onSetupFinished(startImmediately: Boolean) {
-                        setupWizard = null
-                        viewModel.activeTab = 0
-                        renderScreen()
+                        setupWizard = null; viewModel.activeTab = 0; renderScreen()
                         if (startImmediately) startSkyhand()
                     }
                 }
@@ -204,101 +228,92 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.tab_memory)
         )
         titles.forEachIndexed { idx, label ->
-            tabBar.addView(UiKit.tabPill(this, label, selected = viewModel.activeTab == idx) {
-                if (viewModel.activeTab != idx) {
-                    viewModel.activeTab = idx
-                    renderTabs()
-                    renderTabContent()
+            tabBar.addView(
+                UiKit.tabPill(this, label, selected = viewModel.activeTab == idx, isLast = idx == titles.lastIndex) {
+                    if (viewModel.activeTab != idx) {
+                        viewModel.activeTab = idx
+                        renderTabs()
+                        renderTabContent()
+                    }
                 }
-            })
+            )
         }
     }
+
+    private fun isTabActive(tab: Int): Boolean =
+        !isFinishing && !isDestroyed && engine.configStore.get().setupDone && viewModel.activeTab == tab
 
     private fun renderTabContent() {
         contentSlot.removeAllViews()
         homeScreen = null
+        safetyScreen = null
         when (viewModel.activeTab) {
             0 -> {
                 val home = HomeScreen(
-                    context = this,
-                    engine = engine,
-                    hasMicPermission = ::checkMicPermission,
-                    requestMicPermission = ::askRuntimePermissions,
+                    context = this, engine = engine,
+                    hasMicPermission = { ActivityHelpers.hasMicPermission(this) },
+                    requestMicPermission = { ActivityHelpers.askRuntimePermissions(this) },
                     hasOverlayPermission = { Settings.canDrawOverlays(this) },
-                    openOverlaySettings = ::launchOverlaySettings,
+                    openOverlaySettings = { ActivityHelpers.openOverlaySettings(this) { showNotice(getString(R.string.safety_perm_overlay), it) } },
                     hasAccessibilityPermission = { SkyAccessibilityService.instance != null },
-                    openAccessibilitySettings = ::launchAccessibilitySettings,
+                    openAccessibilitySettings = { ActivityHelpers.openAccessibilitySettings(this) { showNotice(getString(R.string.safety_perm_acc), it) } },
                     onStartStop = { if (engine.uiState.value.running) stopSkyhand() else startSkyhand() }
                 )
-                homeScreen = home
-                home.renderInto(contentSlot)
+                homeScreen = home; home.renderInto(contentSlot)
             }
-            1 -> AiSettingsScreen(
-                context = this,
-                engine = engine,
-                scope = lifecycleScope,
-                tester = tester,
-                catalogFetcher = catalogFetcher,
-                onRefresh = ::renderTabContent,
-                onNotice = ::showNotice
-            ).renderInto(contentSlot)
-            2 -> SafetyScreen(
-                context = this,
-                engine = engine,
-                viewModel = viewModel,
-                scope = lifecycleScope,
-                callbacks = permissionCallbacks,
-                onRefresh = ::renderTabContent,
-                onRestartWizard = {
-                    engine.configStore.updateSettings { it.copy(setupDone = false, setupStep = 0) }
-                    renderScreen()
-                },
-                onNotice = ::showNotice
-            ).renderInto(contentSlot)
+            1 -> AiSettingsScreen(this, engine, lifecycleScope, tester, catalogFetcher, ::renderTabContent, ::showNotice) { isTabActive(1) }.renderInto(contentSlot)
+            2 -> {
+                val safety = SafetyScreen(
+                    this, engine, viewModel, lifecycleScope, permissionCallbacks, ::renderTabContent,
+                    onRestartWizard = { engine.configStore.updateSettings { it.copy(setupDone = false, setupStep = 0) }; renderScreen() },
+                    onNotice = ::showNotice, isStillActive = { isTabActive(2) }
+                )
+                safetyScreen = safety; safety.renderInto(contentSlot)
+            }
             3 -> MemoryScreen(
-                context = this,
-                engine = engine,
-                scope = lifecycleScope,
+                this, engine, lifecycleScope,
                 onLaunchImportPicker = {
-                    ragFilePicker.launch(arrayOf("text/*", "application/json", "application/octet-stream"))
+                    try { ragFilePicker.launch(arrayOf("text/*", "application/json", "application/octet-stream")) }
+                    catch (_: Exception) { showNotice(getString(R.string.tab_memory), "No file picker available on this device.") }
                 },
-                onRunShortcut = { name ->
-                    engine.submitTextCommand("run workflow $name")
-                    viewModel.activeTab = 0
-                    renderTabs()
-                    renderTabContent()
-                },
-                onRefresh = ::renderTabContent,
-                onNotice = ::showNotice
+                onRunShortcut = { name -> engine.submitTextCommand("run workflow $name"); viewModel.activeTab = 0; renderTabs(); renderTabContent() },
+                onRefresh = ::renderTabContent, onNotice = ::showNotice, isStillActive = { isTabActive(3) }
             ).renderInto(contentSlot)
         }
     }
 
     private val permissionCallbacks = object : SafetyScreen.PermissionCallbacks {
-        override fun hasMic() = checkMicPermission()
+        override fun hasMic() = ActivityHelpers.hasMicPermission(this@MainActivity)
         override fun hasOverlay() = Settings.canDrawOverlays(this@MainActivity)
         override fun hasAccessibility() = SkyAccessibilityService.instance != null
         override fun hasScreenVision() = ScreenCaptureService.isRunning
-        override fun hasBatteryUnrestricted() = isBatteryUnrestricted()
-        override fun hasNotifications() = checkNotificationPermission()
-        override fun requestRuntimePermissions() = askRuntimePermissions()
-        override fun openOverlaySettings() = launchOverlaySettings()
-        override fun openAccessibilitySettings() = launchAccessibilitySettings()
-        override fun openAppInfoSettings() = launchAppInfoSettings()
+        override fun hasBatteryUnrestricted() = ActivityHelpers.isBatteryUnrestricted(this@MainActivity)
+        override fun hasNotifications() = ActivityHelpers.hasNotificationPermission(this@MainActivity)
+        override fun requestRuntimePermissions() = ActivityHelpers.askRuntimePermissions(this@MainActivity)
+        override fun openOverlaySettings() = ActivityHelpers.openOverlaySettings(this@MainActivity) { showNotice(getString(R.string.safety_perm_overlay), it) }
+        override fun openAccessibilitySettings() = ActivityHelpers.openAccessibilitySettings(this@MainActivity) { showNotice(getString(R.string.safety_perm_acc), it) }
+        override fun openAppInfoSettings() = ActivityHelpers.openAppInfoSettings(this@MainActivity) { showNotice(getString(R.string.tab_safety), it) }
         override fun requestScreenVision() = launchScreenCapturePrompt()
-        override fun openBatterySettings() = launchBatterySettings()
-        override fun openAssistantSettings() {
-            try { startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }
-            catch (_: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
-        }
+        override fun openBatterySettings() = ActivityHelpers.openBatterySettings(this@MainActivity) { showNotice(getString(R.string.safety_perm_battery), it) }
+        override fun openAssistantSettings() =
+            ActivityHelpers.openAssistantSettings(this@MainActivity) { showNotice(getString(R.string.tab_safety), it) }
     }
 
     private fun startSkyhand() {
         val overlayIntent = Intent(this, SkyOverlayService::class.java).apply { action = SkyOverlayService.ACTION_START }
-        ContextCompat.startForegroundService(this, overlayIntent)
+        try {
+            ContextCompat.startForegroundService(this, overlayIntent)
+        } catch (e: Exception) {
+            showNotice(getString(R.string.app_name), e.message ?: "Could not start Skyhand service.")
+            return
+        }
         engine.startSession()
         if (!Settings.canDrawOverlays(this)) {
-            showNotice(getString(R.string.safety_perm_overlay), getString(R.string.home_fix_overlay_msg))
+            showNotice(
+                title = getString(R.string.safety_perm_overlay),
+                message = getString(R.string.home_fix_overlay_msg),
+                actionLabel = getString(R.string.btn_fix_now)
+            ) { ActivityHelpers.openOverlaySettings(this) { showNotice(getString(R.string.safety_perm_overlay), it) } }
         }
     }
 
@@ -311,24 +326,11 @@ class MainActivity : AppCompatActivity() {
     private fun importDocumentToMemory(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val name = resolveFileName(uri)
-                val bytes = contentResolver.openInputStream(uri)?.use { input ->
-                    val buf = ByteArray(RagBm25Engine.MAX_IMPORT_BYTES + 1)
-                    var total = 0
-                    while (total < buf.size) {
-                        val n = input.read(buf, total, buf.size - total)
-                        if (n <= 0) break
-                        total += n
-                    }
-                    require(total <= RagBm25Engine.MAX_IMPORT_BYTES) { "File exceeds 2 MB limit." }
-                    buf.copyOf(total)
-                } ?: ByteArray(0)
-                val text = String(bytes, Charsets.UTF_8)
-                if (text.isBlank()) return@launch
+                val (name, text) = ActivityHelpers.readPlainTextDocument(contentResolver, uri)
                 val added = engine.ragStore.addDocument(name, text)
                 withContext(Dispatchers.Main) {
                     showNotice(getString(R.string.tab_memory), "$name ($added)")
-                    if (viewModel.activeTab == 3) renderTabContent()
+                    if (isTabActive(3)) renderTabContent()
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { showNotice(getString(R.string.tab_memory), e.message ?: "Import failed.") }
@@ -336,61 +338,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resolveFileName(uri: Uri): String {
-        contentResolver.query(uri, null, null, null, null)?.use { c ->
-            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && c.moveToFirst()) return c.getString(idx)
-        }
-        return uri.lastPathSegment ?: "Document"
-    }
-
-    private fun checkMicPermission(): Boolean =
-        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-    private fun checkNotificationPermission(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-
-    private fun isBatteryUnrestricted(): Boolean =
-        (getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)
-
-    private fun askRuntimePermissions() {
-        val needed = mutableListOf<String>()
-        if (!checkMicPermission()) needed += Manifest.permission.RECORD_AUDIO
-        if (!checkNotificationPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            needed += Manifest.permission.POST_NOTIFICATIONS
-        }
-        if (needed.isNotEmpty()) ActivityCompat.requestPermissions(this, needed.toTypedArray(), 100)
-    }
-
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        refreshCurrentView()
+        refreshPermissionsInPlace()
     }
-
-    private fun launchOverlaySettings() =
-        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-
-    private fun launchAccessibilitySettings() = startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
 
     private fun launchScreenCapturePrompt() {
-        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+        try {
+            val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+        } catch (_: Exception) {
+            showNotice(getString(R.string.safety_perm_screen), "Screen capture prompt is unavailable on this device.")
+        }
     }
 
-    private fun launchBatterySettings() {
-        try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-        catch (_: Exception) { launchAppInfoSettings() }
-    }
-
-    private fun launchAppInfoSettings() =
-        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-
-    private fun showNotice(title: String, message: String) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton(getString(R.string.btn_ok), null)
-            .show()
+    private fun showNotice(
+        title: String,
+        message: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null
+    ) {
+        if (isFinishing || isDestroyed) return
+        val builder = AlertDialog.Builder(this).setTitle(title).setMessage(message)
+        if (actionLabel != null && onAction != null) {
+            builder.setPositiveButton(actionLabel) { _, _ -> onAction() }
+            builder.setNegativeButton(getString(R.string.btn_ok), null)
+        } else {
+            builder.setPositiveButton(getString(R.string.btn_ok), null)
+        }
+        try { builder.show() } catch (_: Exception) {}
     }
 }

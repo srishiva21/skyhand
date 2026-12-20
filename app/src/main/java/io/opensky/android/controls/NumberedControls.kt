@@ -108,8 +108,20 @@ class NumberedControls(
          * Collision-free badge layout placing numbers beside controls when possible so
          * control text stays readable, falling back to clamped corners without overlapping.
          */
-        fun layout(items: List<ControlMap.UiControl>, screenWidth: Int, screenHeight: Int): NumberLayout {
+        fun layout(
+            items: List<ControlMap.UiControl>,
+            screenWidth: Int,
+            screenHeight: Int,
+            density: Float = 1f
+        ): NumberLayout {
             if (screenWidth <= 0 || screenHeight <= 0) return NumberLayout(emptyList(), emptyList())
+            val d = density.coerceAtLeast(1f).toDouble()
+            val half = HALF * d
+            val margin = 2.0 * d
+            val gapX = 5.0 * d
+            val gapY = 3.0 * d
+            val crowdX = 33.0 * d
+            val crowdY = 32.0 * d
             val points = mutableListOf<BadgePoint>()
             val targets = mutableListOf<ControlMap.UiControl>()
             val ordered = items.sortedWith(compareBy<ControlMap.UiControl> { it.top }.thenBy { it.left })
@@ -125,15 +137,15 @@ class NumberedControls(
             }
 
             fun crowded(x: Double, y: Double): Boolean =
-                points.any { abs(it.x - x) < 33 && abs(it.y - y) < 32 }
+                points.any { abs(it.x - x) < crowdX && abs(it.y - y) < crowdY }
 
             fun isFree(x: Double, y: Double): Boolean {
-                if (x < HALF + 2 || y < HALF + 2 || x > screenWidth - HALF - 2 || y > screenHeight - HALF - 2) {
+                if (x < half + margin || y < half + margin || x > screenWidth - half - margin || y > screenHeight - half - margin) {
                     return false
                 }
                 if (crowded(x, y)) return false
                 return rects.none { r ->
-                    x + HALF > r.left && x - HALF < r.right && y + HALF > r.top && y - HALF < r.bottom
+                    x + half > r.left && x - half < r.right && y + half > r.top && y - half < r.bottom
                 }
             }
 
@@ -143,15 +155,15 @@ class NumberedControls(
                 val middle = (r.top + r.bottom) / 2.0
                 val center = (r.left + r.right) / 2.0
                 val candidates = listOf(
-                    (r.left - HALF - 5) to middle,
-                    (r.right + HALF + 5) to middle,
-                    center to (r.bottom + HALF + 3),
-                    center to (r.top - HALF - 3)
+                    (r.left - half - gapX) to middle,
+                    (r.right + half + gapX) to middle,
+                    center to (r.bottom + half + gapY),
+                    center to (r.top - half - gapY)
                 )
                 val beside = candidates.firstOrNull { (cx, cy) -> isFree(cx, cy) }
                 val chosen = beside ?: (
-                    max((HALF + 2).toDouble(), min((screenWidth - HALF - 2).toDouble(), r.left)) to
-                        max((HALF + 2).toDouble(), min((screenHeight - HALF - 2).toDouble(), r.top))
+                    max(half + margin, min(screenWidth - half - margin, r.left)) to
+                        max(half + margin, min(screenHeight - half - margin, r.top))
                 )
                 val rx = chosen.first.roundToInt()
                 val ry = chosen.second.roundToInt()
@@ -176,8 +188,8 @@ class NumberedControls(
     val isActive: Boolean
         get() = activeTargets != null && nowMs() < expiresAtMs
 
-    fun start(items: List<ControlMap.UiControl>, screenWidth: Int, screenHeight: Int): NumberLayout {
-        val result = layout(items, screenWidth, screenHeight)
+    fun start(items: List<ControlMap.UiControl>, screenWidth: Int, screenHeight: Int, density: Float = 1f): NumberLayout {
+        val result = layout(items, screenWidth, screenHeight, density)
         if (result.targets.isEmpty()) {
             clear()
             return result

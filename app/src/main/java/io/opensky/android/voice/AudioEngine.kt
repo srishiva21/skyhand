@@ -26,60 +26,52 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Race-free, ultra-low-latency full-duplex audio engine for Live voice sessions:
- * - Generation-guarded AudioRecord capture (fixes v0.4.0 mute/unmute race where an exiting
- *   capture coroutine could clobber `micRunning = false` on a freshly started capture!).
- * - Dedicated single-thread AudioTrack playback dispatcher so `flush()` and `release()`
- *   NEVER block OkHttp's reader thread or Android's Main UI thread!
- * - Zero-conflict `USAGE_ASSISTANT` audio (hardware media volume & background YouTube keep working).
- * - Exposes live normalized RMS amplitude (`voiceLevel: StateFlow<Float>`) for the animated
- *   night-sky mountain wave in the Dynamic Island.
+ * Race-free, 20ms-chunk full-duplex audio engine for Live voice sessions:
+ * - Uses VOICE_COMMUNICATION (with VOICE_RECOGNITION/MIC fallback) so platform AEC works.
+ * - Streams 20ms mono PCM16 chunks (`sampleRate / 25` bytes) matching opensky-main/app/audio.js.
+ * - All AudioTrack operations stay strictly on `playerDispatcher` (zero cross-thread races).
+ * - Waits for prior AudioRecord release before reopening the mic HAL and exits cleanly on dead mic.
  */
 class AudioEngine(private val context: Context) {
     companion object {
         private const val OUTPUT_SAMPLE_RATE = 24000
-        private const val AI_SPEAKING_ECHO_WINDOW_MS = 380L
-        private const val BARGE_IN_PEAK_THRESHOLD = 8200
+        private const val AI_SPEAKING_ECHO_WINDOW_MS = 420L
+        private const val BARGE_IN_PEAK_THRESHOLD = 9500
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val playerDispatcher = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "OpenskyAudioOut").apply { isDaemon = true }
+        Thread(r, "SkyhandAudioOut").apply { isDaemon = true }
     }.asCoroutineDispatcher()
 
     private val audioOutChannel = Channel<ByteArray>(capacity = Channel.UNLIMITED)
     private val micGeneration = AtomicLong(0L)
     private val micActiveFlag = AtomicBoolean(false)
     private val flushRequested = AtomicBoolean(false)
+    private val recorderLock = Any()
 
     private val _voiceLevel = MutableStateFlow(0f)
     val voiceLevel: StateFlow<Float> = _voiceLevel
 
-    @Volatile
-    private var closed = false
-    @Volatile
-    private var lastAiAudioMs: Long = 0L
-    @Volatile
-    private var micJob: Job? = null
-    @Volatile
-    private var activeRecorder: AudioRecord? = null
-    @Volatile
+    @Volatile private var closed = false
+    @Volatile private var lastAiAudioMs: Long = 0L
+    @Volatile private var micJob: Job? = null
+    @Volatile private var playerJob: Job? = null
+    @Volatile private var activeRecorder: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
 
-    init {
-        startPlayerLoop()
-    }
+    init { startPlayerLoop() }
 
-    val isMicRunning: Boolean
-        get() = micActiveFlag.get()
+    val isMicRunning: Boolean get() = micActiveFlag.get()
 
     private fun startPlayerLoop() {
-        scope.launch(playerDispatcher) {
+        playerJob = scope.launch(playerDispatcher) {
             try {
                 for (pcm in audioOutChannel) {
                     if (closed) break
@@ -87,7 +79,7 @@ class AudioEngine(private val context: Context) {
                         performFlushOnPlayerThread()
                         if (pcm.isEmpty()) continue
                     }
-                    writePcmOnPlayerThread(pcm)
+                    if (pcm.isNotEmpty()) writePcmOnPlayerThread(pcm)
                 }
             } finally {
                 releaseTrackOnPlayerThread()
@@ -101,7 +93,8 @@ class AudioEngine(private val context: Context) {
     }
 
     /**
-     * Non-blocking barge-in flush (never contends on audioOutLock from OkHttp or Main thread).
+     * Thread-safe non-blocking barge-in flush: drains queued PCM and schedules AudioTrack flush
+     * strictly on the player thread.
      */
     fun flushOutput() {
         lastAiAudioMs = 0L
@@ -109,10 +102,6 @@ class AudioEngine(private val context: Context) {
             // drain queued bursts
         }
         flushRequested.set(true)
-        try {
-            audioTrack?.pause()
-        } catch (_: Exception) {
-        }
         audioOutChannel.trySend(ByteArray(0))
     }
 
@@ -126,7 +115,6 @@ class AudioEngine(private val context: Context) {
     }
 
     private fun writePcmOnPlayerThread(pcmBytes: ByteArray) {
-        if (pcmBytes.isEmpty()) return
         lastAiAudioMs = SystemClock.elapsedRealtime()
         try {
             if (audioTrack == null) {
@@ -149,7 +137,7 @@ class AudioEngine(private val context: Context) {
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(minBuf)
+                    .setBufferSizeInBytes(minBuf * 2)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                     .build()
@@ -174,8 +162,7 @@ class AudioEngine(private val context: Context) {
     ): Boolean {
         if (closed) return false
         val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
+            context, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
             onMicError("Allow microphone access to use voice.")
@@ -183,30 +170,34 @@ class AudioEngine(private val context: Context) {
         }
 
         val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
+            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBuf <= 0) {
             onMicError("Microphone unavailable.")
             return false
         }
 
-        // Advance generation first so any older micJob exits cleanly without clobbering new state
         val gen = micGeneration.incrementAndGet()
         micActiveFlag.set(true)
-        micJob?.cancel()
-        try { activeRecorder?.stop() } catch (_: Exception) {}
+        val priorJob = micJob
+        synchronized(recorderLock) { try { activeRecorder?.stop() } catch (_: Exception) {} }
+        priorJob?.cancel()
 
-        val chunkBytes = (sampleRate * 2) / 25 // 40ms mono PCM16
+        // 20ms mono PCM16 chunks: (sampleRate / 50) samples * 2 bytes = sampleRate / 25 bytes
+        val chunkBytes = (sampleRate / 25).coerceAtLeast(640)
         micJob = scope.launch {
-            val bufSize = maxOf(minBuf * 2, chunkBytes * 4)
+            withTimeoutOrNull(400L) { priorJob?.join() }
+            val bufSize = maxOf(minBuf * 2, chunkBytes * 6)
             val buffer = ByteArray(chunkBytes)
             val damped = ByteArray(chunkBytes)
             var lastChunkMs = SystemClock.elapsedRealtime()
 
-            while (isActive && !closed && micGeneration.get() == gen && micActiveFlag.get()) {
-                var rec = createRecorder(MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate, bufSize)
+            outer@ while (isActive && !closed && micGeneration.get() == gen && micActiveFlag.get()) {
+                var rec = createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate, bufSize)
+                if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+                    rec?.release()
+                    rec = createRecorder(MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate, bufSize)
+                }
                 if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
                     rec?.release()
                     rec = createRecorder(MediaRecorder.AudioSource.MIC, sampleRate, bufSize)
@@ -214,13 +205,14 @@ class AudioEngine(private val context: Context) {
                 if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
                     rec?.release()
                     if (SystemClock.elapsedRealtime() - lastChunkMs > VoiceActivityDetector.DEAD_MIC_TIMEOUT_MS) {
+                        micActiveFlag.set(false)
                         onMicError("Microphone stopped responding.")
-                        break
+                        break@outer
                     }
                     delay(250)
                     continue
                 }
-                activeRecorder = rec
+                synchronized(recorderLock) { activeRecorder = rec }
 
                 val aec = if (AcousticEchoCanceler.isAvailable()) {
                     try { AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } } catch (_: Exception) { null }
@@ -232,6 +224,7 @@ class AudioEngine(private val context: Context) {
                     try { AutomaticGainControl.create(rec.audioSessionId)?.apply { enabled = true } } catch (_: Exception) { null }
                 } else null
 
+                var deadMic = false
                 try {
                     rec.startRecording()
                     while (isActive && !closed && micGeneration.get() == gen && micActiveFlag.get()) {
@@ -239,9 +232,10 @@ class AudioEngine(private val context: Context) {
                         if (n < 0) break
                         if (n == 0) {
                             if (SystemClock.elapsedRealtime() - lastChunkMs > VoiceActivityDetector.DEAD_MIC_TIMEOUT_MS) {
-                                onMicError("Microphone delivered no audio for 5 seconds.")
+                                deadMic = true
                                 break
                             }
+                            delay(10)
                             continue
                         }
                         lastChunkMs = SystemClock.elapsedRealtime()
@@ -251,21 +245,28 @@ class AudioEngine(private val context: Context) {
                         val b64 = if (!aiSpeaking || VoiceActivityDetector.peakAbs(buffer, n) >= BARGE_IN_PEAK_THRESHOLD) {
                             Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP)
                         } else {
-                            VoiceActivityDetector.dampInPlace(buffer, n, damped, shiftBits = 3)
+                            VoiceActivityDetector.dampInPlace(buffer, n, damped, shiftBits = 4)
                             Base64.encodeToString(damped, 0, n, Base64.NO_WRAP)
                         }
                         onChunkBase64(b64)
                     }
                 } catch (_: Exception) {
                 } finally {
-                    if (activeRecorder === rec) activeRecorder = null
-                    try { rec.stop() } catch (_: Exception) {}
-                    rec.release()
+                    synchronized(recorderLock) {
+                        if (activeRecorder === rec) activeRecorder = null
+                        try { rec.stop() } catch (_: Exception) {}
+                        try { rec.release() } catch (_: Exception) {}
+                    }
                     try { aec?.release() } catch (_: Exception) {}
                     try { ns?.release() } catch (_: Exception) {}
                     try { agc?.release() } catch (_: Exception) {}
                 }
 
+                if (deadMic) {
+                    micActiveFlag.set(false)
+                    onMicError("Microphone delivered no audio for 5 seconds.")
+                    break@outer
+                }
                 if (isActive && !closed && micGeneration.get() == gen && micActiveFlag.get()) {
                     delay(180)
                 }
@@ -281,13 +282,7 @@ class AudioEngine(private val context: Context) {
 
     private fun createRecorder(source: Int, sampleRate: Int, bufSize: Int): AudioRecord? {
         return try {
-            AudioRecord(
-                source,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                bufSize
-            )
+            AudioRecord(source, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize)
         } catch (_: SecurityException) {
             null
         } catch (_: IllegalArgumentException) {
@@ -299,7 +294,7 @@ class AudioEngine(private val context: Context) {
         micGeneration.incrementAndGet()
         micActiveFlag.set(false)
         _voiceLevel.value = 0f
-        try { activeRecorder?.stop() } catch (_: Exception) {}
+        synchronized(recorderLock) { try { activeRecorder?.stop() } catch (_: Exception) {} }
         micJob?.cancel()
         micJob = null
     }
@@ -307,9 +302,11 @@ class AudioEngine(private val context: Context) {
     fun close() {
         closed = true
         stopMic()
-        try { audioTrack?.stop() } catch (_: Exception) {}
         audioOutChannel.close()
-        scope.cancel()
-        playerDispatcher.close()
+        scope.launch {
+            withTimeoutOrNull(400L) { playerJob?.join() }
+            scope.cancel()
+            try { playerDispatcher.close() } catch (_: Exception) {}
+        }
     }
 }

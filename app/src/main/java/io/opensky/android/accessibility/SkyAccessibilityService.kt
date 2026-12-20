@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import io.opensky.android.commands.ActionStep
 import io.opensky.android.controls.ControlMap
 import io.opensky.android.controls.HardwareKillSwitch
 import kotlinx.coroutines.CompletableDeferred
@@ -29,30 +30,34 @@ class SkyAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAP_DURATION_MS = 45L
         private const val LONG_PRESS_DURATION_MS = 520L
-        private const val SWIPE_DURATION_MS = 140L
+        private const val SWIPE_DURATION_MS = 320L
+        private const val FLING_SWIPE_DURATION_MS = 160L
 
         @Volatile var instance: SkyAccessibilityService? = null
         @Volatile var isAgentBusy: () -> Boolean = { false }
         @Volatile var isApprovalOrOverlayActive: () -> Boolean = { false }
         @Volatile var onHardwareKillSwitch: (() -> Unit)? = null
         @Volatile var onUserTouchTakeover: (() -> Unit)? = null
+        @Volatile var onWindowStateChanged: ((String) -> Unit)? = null
         @Volatile var lastUserTouchMs: Long = 0L
             private set
         @Volatile private var suppressTouchUntilMs: Long = 0L
 
         fun markAgentGestureWindow(durationMs: Long = 350L) {
-            suppressTouchUntilMs = SystemClock.elapsedRealtime() + durationMs
+            val until = SystemClock.elapsedRealtime() + durationMs
+            if (until > suppressTouchUntilMs) suppressTouchUntilMs = until
         }
 
         fun markOwnUiInteraction(durationMs: Long = 450L) {
-            suppressTouchUntilMs = SystemClock.elapsedRealtime() + durationMs
+            val until = SystemClock.elapsedRealtime() + durationMs
+            if (until > suppressTouchUntilMs) suppressTouchUntilMs = until
         }
     }
 
-    private val killSwitch = HardwareKillSwitch()
+    private val killSwitch = HardwareKillSwitch(nowMs = { SystemClock.elapsedRealtime() })
     @Volatile private var lastEventPackage: String? = null
     @Volatile private var cachedNodesById: Map<String, AccessibilityNodeInfo> = emptyMap()
-    private val windowChanges = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    private val windowChanges = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 32)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -66,7 +71,9 @@ class SkyAccessibilityService : AccessibilityService() {
             val pkg = event.packageName?.toString()
             if (!pkg.isNullOrBlank() && pkg != packageName) {
                 lastEventPackage = pkg
+                cachedNodesById = emptyMap()
                 windowChanges.tryEmit(pkg)
+                onWindowStateChanged?.invoke(pkg)
             }
         } else if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START ||
             type == AccessibilityEvent.TYPE_VIEW_CLICKED
@@ -75,10 +82,8 @@ class SkyAccessibilityService : AccessibilityService() {
             val pkg = event.packageName?.toString()
             val isOwnPkg = pkg == packageName || isApprovalOrOverlayActive()
             if (now > suppressTouchUntilMs && !isOwnPkg) {
-                if (type == AccessibilityEvent.TYPE_VIEW_CLICKED || pkg != null) {
-                    lastUserTouchMs = now
-                    if (isAgentBusy()) onUserTouchTakeover?.invoke()
-                }
+                lastUserTouchMs = now
+                if (isAgentBusy()) onUserTouchTakeover?.invoke()
             }
         }
     }
@@ -148,22 +153,30 @@ class SkyAccessibilityService : AccessibilityService() {
         return ControlMap.buildControlMap(snap, ControlMap.Bounds(0, 0, w, h), namedSearch)
     }
 
+    /**
+     * Attempts a native Accessibility ACTION_CLICK on a refreshed, still-visible node.
+     * Returns true if dispatched, false if node was stale/missing/not clickable.
+     */
     fun clickNativeControl(nativeId: String): Boolean {
         val node = cachedNodesById[nativeId] ?: return false
-        markAgentGestureWindow(300L)
+        if (!node.refresh() || !node.isVisibleToUser) return false
+        markAgentGestureWindow(350L)
         var cur: AccessibilityNodeInfo? = node
         while (cur != null) {
             if (cur.isClickable && cur.isEnabled) {
-                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                break
+                return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
             cur = cur.parent
         }
         return false
     }
 
-    private suspend fun dispatchGestureAndWait(gesture: GestureDescription, timeoutMs: Long = 1200L): Boolean {
-        markAgentGestureWindow(450L)
+    private suspend fun dispatchGestureAndWait(
+        gesture: GestureDescription,
+        gestureDurationMs: Long,
+        timeoutMs: Long = 1200L
+    ): Boolean {
+        markAgentGestureWindow(gestureDurationMs + 280L)
         val done = CompletableDeferred<Boolean>()
         val dispatched = dispatchGesture(
             gesture,
@@ -174,7 +187,7 @@ class SkyAccessibilityService : AccessibilityService() {
             null
         )
         if (!dispatched) return false
-        return withTimeoutOrNull(timeoutMs) { done.await() } ?: true
+        return withTimeoutOrNull(timeoutMs) { done.await() } ?: false
     }
 
     suspend fun tap(nx: Int, ny: Int, durationMs: Long = TAP_DURATION_MS): Boolean {
@@ -186,7 +199,7 @@ class SkyAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
-        return dispatchGestureAndWait(gesture)
+        return dispatchGestureAndWait(gesture, durationMs)
     }
 
     suspend fun doubleTap(nx: Int, ny: Int): Boolean =
@@ -205,16 +218,19 @@ class SkyAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
-        return dispatchGestureAndWait(gesture)
+        return dispatchGestureAndWait(gesture, durationMs)
     }
 
+    /**
+     * Exact-match button lookup only (prevents substring "Go" accidentally tapping "Google"/"Log out").
+     */
     suspend fun tapText(query: String): Boolean {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return false
         val controls = captureControlList(namedSearch = true)
-        val exact = controls.firstOrNull { it.name.lowercase() == needle }
-            ?: controls.firstOrNull { it.name.lowercase().contains(needle) }
-            ?: return false
+        val matches = controls.filter { it.name.trim().lowercase() == needle }
+        if (matches.size != 1) return false
+        val exact = matches[0]
         return clickNativeControl(exact.nativeId) || tap(exact.x, exact.y)
     }
 
@@ -228,23 +244,30 @@ class SkyAccessibilityService : AccessibilityService() {
             }
         }
         val root = rootInActiveWindow ?: return false
-        val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: AccessibilityTreeExtractor.findEditableNode(root)
-            ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val target = when {
+            focused != null && !focused.isPassword -> focused
+            focused != null && focused.isPassword -> return false // Never type into password fields
+            targetControl != null -> return false // Do not hijack a random editable field when a specific target failed focus
+            else -> AccessibilityTreeExtractor.findEditableNode(root) ?: return false
+        }
 
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text.take(4000))
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text.take(ActionStep.MAX_TEXT_LENGTH))
         }
         val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (ok && submit) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            } else {
-                tapText("Search") || tapText("Go") || tapText("Done")
-            }
+            submitFocusedInput(target)
         }
         return ok
+    }
+
+    private suspend fun submitFocusedInput(target: AccessibilityNodeInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
+        }
+        return tapText("Search") || tapText("Send") || tapText("Go") || tapText("Done")
     }
 
     suspend fun scrollBy(dy: Int): Boolean {
@@ -263,9 +286,10 @@ class SkyAccessibilityService : AccessibilityService() {
             magnitude >= 1500 -> 620
             else -> 440
         }
+        val duration = if (magnitude >= 1500) FLING_SWIPE_DURATION_MS else SWIPE_DURATION_MS
         val startY = if (scrollUp) 500 - span / 2 else 500 + span / 2
         val endY = if (scrollUp) 500 + span / 2 else 500 - span / 2
-        return swipe(500, startY, 500, endY)
+        return swipe(500, startY, 500, endY, durationMs = duration)
     }
 
     suspend fun pressChord(chord: String): Boolean = when (chord.lowercase()) {
@@ -277,9 +301,8 @@ class SkyAccessibilityService : AccessibilityService() {
         "alt+tab", "primary+tab" -> openRecents()
         "enter" -> {
             val target = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            } else tapText("Search") || tapText("Go") || tapText("Done")
+            if (target != null) submitFocusedInput(target)
+            else tapText("Search") || tapText("Send") || tapText("Done")
         }
         "primary+c" -> rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_COPY) ?: false
         "primary+v" -> rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.performAction(AccessibilityNodeInfo.ACTION_PASTE) ?: false

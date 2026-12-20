@@ -3,7 +3,9 @@ package io.opensky.android.providers
 import io.opensky.android.commands.ActionStep
 import io.opensky.android.commands.ActionValidator
 import io.opensky.android.commands.ConversationMemory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,7 +15,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Unified HTTP/SSE agent client supporting OpenAI Responses API (`store=false`),
@@ -27,7 +30,7 @@ class ChatCompletionsClient(
     private val customBaseUrl: String = "",
     private val language: String = "auto",
     private val customInstructions: String = "",
-    private val client: OkHttpClient = defaultStreamClient(),
+    private val client: OkHttpClient = SharedHttpPool.streamClient,
     private val overrideEndpoint: String? = null
 ) {
     companion object {
@@ -35,14 +38,7 @@ class ChatCompletionsClient(
         const val BASE_INSTRUCTIONS = ChatPayloadBuilder.BASE_INSTRUCTIONS
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        fun defaultStreamClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .addInterceptor(GatewayUrlValidator.HttpsEnforcingInterceptor())
-            .build()
+        fun defaultStreamClient(): OkHttpClient = SharedHttpPool.streamClient
 
         fun desktopAsText(content: String): Boolean {
             val text = content.trim()
@@ -70,14 +66,21 @@ class ChatCompletionsClient(
         fun ragContextFor(text: String): String
     }
 
+    private data class TurnHandle(
+        val aborted: AtomicBoolean = AtomicBoolean(false),
+        val activeCall: AtomicReference<Call?> = AtomicReference(null)
+    ) {
+        fun abort() {
+            aborted.set(true)
+            activeCall.getAndSet(null)?.cancel()
+        }
+    }
+
     private val history = ArrayList<ConversationMemory.Message>()
-    @Volatile private var activeCall: Call? = null
-    @Volatile private var aborted = false
+    private val currentTurn = AtomicReference<TurnHandle?>(null)
 
     fun abortCurrentTurn() {
-        aborted = true
-        activeCall?.cancel()
-        activeCall = null
+        currentTurn.getAndSet(null)?.abort()
     }
 
     fun clearHistory() {
@@ -101,8 +104,22 @@ class ChatCompletionsClient(
         }
     }
 
+    /**
+     * Executes a multi-round visual/tool turn. Throws [CancellationException] if aborted.
+     */
     suspend fun ask(userText: String, callbacks: Callbacks): String = withContext(Dispatchers.IO) {
-        aborted = false
+        val turn = TurnHandle()
+        currentTurn.getAndSet(turn)?.abort()
+        val cancelHook = coroutineContext[Job]?.invokeOnCompletion { turn.abort() }
+        try {
+            runTurn(turn, userText, callbacks)
+        } finally {
+            cancelHook?.dispose()
+            currentTurn.compareAndSet(turn, null)
+        }
+    }
+
+    private suspend fun runTurn(turn: TurnHandle, userText: String, callbacks: Callbacks): String {
         val endpoint = resolveEndpoint()
         val useResponsesApi = provider == ProviderId.OPENAI
 
@@ -120,16 +137,19 @@ class ChatCompletionsClient(
 
         val seenToolIds = HashSet<String>()
         val ragNote = if (!isDialogue) callbacks.ragContextFor(userText) else ""
+        var prevBatchKey: String? = null
+        var skippedRepeat = false
+        var validationRetries = 0
 
         for (round in 0 until MAX_ROUNDS) {
-            if (aborted) return@withContext "Stopped"
+            if (turn.aborted.get()) throw CancellationException("Turn aborted")
 
             if (!isDialogue) {
                 callbacks.onStatus("Looking…")
                 val jpegB64 = callbacks.captureFrameBase64()
-                if (aborted) return@withContext "Stopped"
+                if (turn.aborted.get()) throw CancellationException("Turn aborted")
                 val hint = callbacks.observeHints()
-                if (aborted) return@withContext "Stopped"
+                if (turn.aborted.get()) throw CancellationException("Turn aborted")
                 messages.put(buildUserFrameMessage(userText, round, ragNote, hint, jpegB64))
             }
 
@@ -140,12 +160,12 @@ class ChatCompletionsClient(
                 ChatPayloadBuilder.buildChatCompletionsPayload(provider, model, messages, isDialogue)
             }
 
-            val assistantMsg = executeStreamingCall(endpoint, payload, useResponsesApi, callbacks)
-                ?: return@withContext "Stopped"
-            if (aborted) return@withContext "Stopped"
+            val assistantMsg = executeStreamingCall(turn, endpoint, payload, useResponsesApi, callbacks)
+                ?: throw CancellationException("Turn aborted")
+            if (turn.aborted.get()) throw CancellationException("Turn aborted")
 
             if (assistantMsg.toolCalls.isEmpty()) {
-                return@withContext finalizeTextReply(userText, assistantMsg.content, isDialogue)
+                return finalizeTextReply(userText, assistantMsg.content, isDialogue)
             }
 
             if (isDialogue || assistantMsg.toolCalls.size != 1) {
@@ -157,11 +177,32 @@ class ChatCompletionsClient(
             }
             if (!seenToolIds.add(tc.id)) throw IllegalStateException("Paused · Duplicate tool request.")
 
-            val argsObj = try { JSONObject(tc.arguments) } catch (_: Exception) {
-                throw IllegalStateException("Invalid tool arguments from ${provider.serviceName}.")
+            val parsedSteps = try {
+                ActionValidator.parseStepsFromJson(JSONObject(tc.arguments))
+            } catch (e: Exception) {
+                if (provider == ProviderId.CUSTOM && validationRetries == 0) {
+                    validationRetries++
+                    appendToolTurn(messages, assistantMsg, tc, "Invalid arguments: ${e.message ?: "check schema"}. Fix and retry.")
+                    continue
+                }
+                throw IllegalStateException(e.message ?: "Invalid tool arguments from ${provider.serviceName}.")
             }
-            val toolOutput = callbacks.executeSteps(ActionValidator.parseStepsFromJson(argsObj))
-            if (aborted) return@withContext "Stopped"
+
+            val batchKey = parsedSteps.toString()
+            val hasRealAction = parsedSteps.any { it.action != "wait" }
+            val isRepeat = hasRealAction && prevBatchKey == batchKey
+            if (isRepeat && skippedRepeat) {
+                throw IllegalStateException("Paused a repeated action. Ask to continue.")
+            }
+            prevBatchKey = batchKey
+            skippedRepeat = isRepeat
+
+            val toolOutput = if (isRepeat) {
+                "This action already ran. The duplicate was skipped."
+            } else {
+                callbacks.executeSteps(parsedSteps)
+            }
+            if (turn.aborted.get()) throw CancellationException("Turn aborted")
             appendToolTurn(messages, assistantMsg, tc, toolOutput)
         }
 
@@ -192,11 +233,13 @@ class ChatCompletionsClient(
     }
 
     private fun executeStreamingCall(
+        turn: TurnHandle,
         endpoint: String,
         payload: JSONObject,
         useResponsesApi: Boolean,
         callbacks: Callbacks
     ): AssistantMessage? {
+        if (turn.aborted.get()) return null
         val req = Request.Builder()
             .url(endpoint)
             .apply {
@@ -207,28 +250,49 @@ class ChatCompletionsClient(
             .build()
 
         val call = client.newCall(req)
-        activeCall = call
+        turn.activeCall.set(call)
+        if (turn.aborted.get()) {
+            call.cancel()
+            turn.activeCall.compareAndSet(call, null)
+            return null
+        }
+
         val response = try {
             call.execute()
         } catch (e: IOException) {
-            if (aborted) return null
+            if (turn.aborted.get()) return null
             throw IllegalStateException(ChatPayloadBuilder.friendlyNetworkError(provider, e))
         } finally {
-            if (activeCall === call) activeCall = null
+            turn.activeCall.compareAndSet(call, null)
         }
 
         return response.use { res ->
+            if (turn.aborted.get()) return null
             if (!res.isSuccessful) throw IllegalStateException(ChatPayloadBuilder.friendlyHttpError(provider, res.code))
             val body = res.body ?: throw IllegalStateException("No response from ${provider.serviceName}.")
             val isSse = res.header("Content-Type").orEmpty().trim().lowercase().startsWith("text/event-stream")
-            when {
-                useResponsesApi -> SseStreamParser.parseOpenAiResponsesStream(
-                    body.source(), { aborted }, { p -> if (!aborted) callbacks.onStatus(p) }
-                )
-                isSse -> SseStreamParser.parseChatCompletionsStream(
-                    body.source(), { aborted }, { p -> if (!aborted) callbacks.onStatus(p) }
-                )
-                else -> SseStreamParser.parseWholeMessage(JSONObject(body.string()))
+            try {
+                when {
+                    useResponsesApi -> SseStreamParser.parseOpenAiResponsesStream(
+                        body.source(), { turn.aborted.get() }, { p -> if (!turn.aborted.get()) callbacks.onStatus(p) }
+                    )
+                    isSse -> SseStreamParser.parseChatCompletionsStream(
+                        body.source(), { turn.aborted.get() }, { p -> if (!turn.aborted.get()) callbacks.onStatus(p) }
+                    )
+                    else -> {
+                        val raw = SharedHttpPool.readBoundedUtf8(body)
+                        val json = try { JSONObject(raw) } catch (_: Exception) {
+                            throw IllegalStateException("The model sent an invalid response.")
+                        }
+                        SseStreamParser.parseWholeMessage(json)
+                    }
+                }
+            } catch (e: IOException) {
+                if (turn.aborted.get()) return null
+                throw IllegalStateException(ChatPayloadBuilder.friendlyNetworkError(provider, e))
+            } catch (e: IncompleteResponseException) {
+                if (turn.aborted.get()) return null
+                throw e
             }
         }
     }
@@ -262,12 +326,17 @@ class ChatCompletionsClient(
             .put("id", tc.id)
             .put("type", "function")
             .put("function", JSONObject().put("name", tc.name).put("arguments", tc.arguments))
-        if (tc.extraContent != null) tcJson.put("extra_content", tc.extraContent)
+        if (tc.extraContent != null && tc.extraContent !== JSONObject.NULL) {
+            tcJson.put("extra_content", tc.extraContent)
+        }
 
         val assistantJson = JSONObject()
             .put("role", "assistant")
             .put("content", assistantMsg.content ?: JSONObject.NULL)
             .put("tool_calls", JSONArray().put(tcJson))
+        assistantMsg.reasoning?.let { assistantJson.put("reasoning", it) }
+        assistantMsg.reasoningContent?.let { assistantJson.put("reasoning_content", it) }
+        assistantMsg.reasoningDetails?.let { assistantJson.put("reasoning_details", it) }
         if (assistantMsg.rawOutput != null) assistantJson.put("_raw_output", assistantMsg.rawOutput)
 
         messages.put(assistantJson)

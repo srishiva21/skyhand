@@ -2,6 +2,7 @@ package io.opensky.android.ui.screens
 
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -32,36 +33,34 @@ class HomeScreen(
     private val openAccessibilitySettings: () -> Unit,
     private val onStartStop: () -> Unit
 ) {
+    private var overlayBanner: View? = null
+    private var accBanner: View? = null
     private var whoHearsText: TextView? = null
     private var waveView: WaveView? = null
     private var statusLineText: TextView? = null
     private var primaryButton: Button? = null
     private var logText: TextView? = null
+    private var lastVoiceLevel: Float = 0f
 
     fun renderInto(slot: LinearLayout) {
         val cfg = engine.configStore.get()
         val st = engine.uiState.value
 
-        if (!hasOverlayPermission()) {
-            slot.addView(
-                UiKit.fixBanner(
-                    context = context,
-                    message = context.getString(R.string.home_fix_overlay_msg),
-                    fixLabel = context.getString(R.string.btn_fix_now),
-                    onFix = openOverlaySettings
-                )
-            )
-        }
-        if (!hasAccessibilityPermission()) {
-            slot.addView(
-                UiKit.fixBanner(
-                    context = context,
-                    message = context.getString(R.string.home_fix_acc_msg),
-                    fixLabel = context.getString(R.string.btn_fix_now),
-                    onFix = openAccessibilitySettings
-                )
-            )
-        }
+        overlayBanner = UiKit.fixBanner(
+            context = context,
+            message = context.getString(R.string.home_fix_overlay_msg),
+            fixLabel = context.getString(R.string.btn_fix_now),
+            onFix = openOverlaySettings
+        ).also { slot.addView(it) }
+
+        accBanner = UiKit.fixBanner(
+            context = context,
+            message = context.getString(R.string.home_fix_acc_msg),
+            fixLabel = context.getString(R.string.btn_fix_now),
+            onFix = openAccessibilitySettings
+        ).also { slot.addView(it) }
+
+        refreshPermissions()
 
         val statusCard = UiKit.card(context)
         val summary = UiKit.caption(
@@ -145,6 +144,16 @@ class HomeScreen(
         bindLiveState(st)
     }
 
+    fun refreshPermissions() {
+        overlayBanner?.visibility = if (hasOverlayPermission()) View.GONE else View.VISIBLE
+        accBanner?.visibility = if (hasAccessibilityPermission()) View.GONE else View.VISIBLE
+    }
+
+    fun updateVoiceLevel(active: Boolean, level: Float) {
+        lastVoiceLevel = if (active) level else 0f
+        waveView?.setVoiceState(active, lastVoiceLevel)
+    }
+
     fun bindLiveState(st: EngineUiState) {
         val cfg = engine.configStore.get()
         whoHearsText?.text = context.getString(
@@ -158,7 +167,8 @@ class HomeScreen(
             context.getString(R.string.home_hearing_fmt, st.partialTranscript)
         } else st.statusLine
 
-        waveView?.setVoiceState(st.micActive && st.mode == BarMode.LISTENING, st.voiceLevel)
+        val listening = st.micActive && st.mode == BarMode.LISTENING
+        waveView?.setVoiceState(listening, if (listening) lastVoiceLevel else 0f)
         primaryButton?.let { btn ->
             if (st.running) {
                 btn.text = context.getString(R.string.home_btn_stop)

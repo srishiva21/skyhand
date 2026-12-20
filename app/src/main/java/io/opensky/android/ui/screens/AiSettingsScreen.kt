@@ -1,5 +1,6 @@
 package io.opensky.android.ui.screens
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.text.Editable
@@ -35,8 +36,11 @@ class AiSettingsScreen(
     private val tester: ConnectionTester,
     private val catalogFetcher: ModelCatalogFetcher,
     private val onRefresh: () -> Unit,
-    private val onNotice: (String, String) -> Unit
+    private val onNotice: (String, String) -> Unit,
+    private val isStillActive: () -> Boolean = { true }
 ) {
+    private fun canShowDialog(): Boolean =
+        isStillActive() && (context as? Activity)?.let { !it.isFinishing && !it.isDestroyed } != false
     private val apiProviders = listOf(
         ProviderId.GOOGLE,
         ProviderId.GOOGLE_LIVE,
@@ -98,6 +102,7 @@ class AiSettingsScreen(
             setText(cfg.models[selectedProvider.id] ?: selectedProvider.defaultModel)
         }
 
+        var suppressSpinner = false
         lateinit var providerSpinner: Spinner
         providerSpinner = UiKit.dropdown(
             context = context,
@@ -105,6 +110,7 @@ class AiSettingsScreen(
             selectedIndex = apiProviders.indexOf(selectedProvider).coerceAtLeast(0),
             contentDesc = context.getString(R.string.ai_provider_label)
         ) { idx ->
+            if (suppressSpinner) return@dropdown
             selectedProvider = apiProviders[idx]
             modelInput.setText(cfg.models[selectedProvider.id] ?: selectedProvider.defaultModel)
         }
@@ -118,10 +124,18 @@ class AiSettingsScreen(
             override fun afterTextChanged(s: Editable?) {
                 when (val rec = ProviderCatalog.recognizeApiKey(s?.toString().orEmpty())) {
                     is KeyRecognition.Matched -> {
-                        selectedProvider = rec.defaultProvider
+                        // Preserve user's Live counterpart if already selected (e.g. GOOGLE_LIVE / OPENAI_REALTIME)
+                        val pair = ProviderCatalog.livePair(rec.defaultProvider)
+                        selectedProvider = if (pair != null && selectedProvider == pair.first) {
+                            pair.first
+                        } else rec.defaultProvider
                         val idx = apiProviders.indexOf(selectedProvider)
-                        if (idx >= 0) providerSpinner.setSelection(idx)
-                        modelInput.setText(selectedProvider.defaultModel)
+                        if (idx >= 0) {
+                            suppressSpinner = true
+                            providerSpinner.setSelection(idx, false)
+                            suppressSpinner = false
+                        }
+                        modelInput.setText(cfg.models[selectedProvider.id] ?: selectedProvider.defaultModel)
                         hintLabel.setTextColor(DesignTokens.Color.OK)
                         hintLabel.text = "${rec.service} · ${selectedProvider.defaultModel}"
                     }
@@ -129,7 +143,14 @@ class AiSettingsScreen(
                         hintLabel.setTextColor(DesignTokens.Color.WARN)
                         hintLabel.text = "Starts with sk- — pick OpenAI or DeepSeek in the list below."
                     }
-                    else -> {}
+                    KeyRecognition.Unknown -> {
+                        hintLabel.setTextColor(DesignTokens.Color.WARN)
+                        hintLabel.text = "Key format not recognized — choose your provider below."
+                    }
+                    KeyRecognition.TooShort -> {
+                        hintLabel.setTextColor(DesignTokens.Color.ICE)
+                        hintLabel.text = context.getString(R.string.ai_key_lead)
+                    }
                 }
             }
         })
@@ -150,11 +171,13 @@ class AiSettingsScreen(
             browseBtn.isEnabled = false; browseBtn.alpha = 0.55f
             feedback.setTextColor(DesignTokens.Color.ICE)
             feedback.text = I18n.tr("status.connecting")
-            val keyForCatalog = keyInput.text.toString().trim().ifEmpty { engine.vault.readKey(selectedProvider) }
+            val keyForCatalog = ProviderCatalog.sanitizeKeyInput(keyInput.text.toString())
+                .ifEmpty { engine.vault.readKey(selectedProvider) }
             scope.launch {
                 try {
                     val models = catalogFetcher.fetchModels(selectedProvider, keyForCatalog)
                     withContext(Dispatchers.Main) {
+                        if (!isStillActive()) return@withContext
                         if (models.isEmpty()) {
                             feedback.setTextColor(DesignTokens.Color.WARN)
                             feedback.text = "No matching vision models returned."
@@ -164,10 +187,12 @@ class AiSettingsScreen(
                             val labels = models.take(60).map { m ->
                                 if (m.supportsAudio) "${m.id}  [audio]" else m.id
                             }.toTypedArray()
-                            AlertDialog.Builder(context)
-                                .setTitle(selectedProvider.serviceName)
-                                .setItems(labels) { _, which -> modelInput.setText(models[which].id) }
-                                .show()
+                            if (canShowDialog()) {
+                                AlertDialog.Builder(context)
+                                    .setTitle(selectedProvider.serviceName)
+                                    .setItems(labels) { _, which -> modelInput.setText(models[which].id) }
+                                    .show()
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -209,7 +234,7 @@ class AiSettingsScreen(
                     tester.checkKey(selectedProvider, model, keyToCheck)
                     engine.configStore.switchProvider(selectedProvider, model, apiKey = enteredKey.ifEmpty { null })
                     engine.syncProviderMetadata()
-                    withContext(Dispatchers.Main) { onRefresh() }
+                    withContext(Dispatchers.Main) { if (isStillActive()) onRefresh() }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
                         verifyBtn.isEnabled = true; verifyBtn.alpha = 1f
@@ -241,7 +266,7 @@ class AiSettingsScreen(
         lateinit var probeBtn: Button
         probeBtn = UiKit.accentButton(context, context.getString(R.string.ai_server_connect)) {
             val u = urlInput.text.toString().trim()
-            val k = srvKeyInput.text.toString().trim()
+            val k = ProviderCatalog.sanitizeKeyInput(srvKeyInput.text.toString())
             val m = srvModelInput.text.toString().trim()
             if (u.isEmpty()) {
                 srvStatus.setTextColor(DesignTokens.Color.WARN)
@@ -253,16 +278,17 @@ class AiSettingsScreen(
                 srvStatus.text = "That looks like an API key, not a server address. Paste it in the API key card above."
                 return@accentButton
             }
+            val keyToProbe = k.ifEmpty { engine.vault.readKey(ProviderId.CUSTOM, u) }
             probeBtn.isEnabled = false; probeBtn.alpha = 0.55f
             srvStatus.setTextColor(DesignTokens.Color.ICE)
             srvStatus.text = I18n.tr("status.connecting")
             scope.launch {
                 try {
-                    val res = tester.inspectServer(u, k, m)
+                    val res = tester.inspectServer(u, keyToProbe, m)
                     val chosen = res.models.firstOrNull()?.id.orEmpty()
                     engine.configStore.switchProvider(ProviderId.CUSTOM, chosen, k.ifEmpty { null }, res.root)
                     engine.syncProviderMetadata()
-                    withContext(Dispatchers.Main) { onRefresh() }
+                    withContext(Dispatchers.Main) { if (isStillActive()) onRefresh() }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
                         probeBtn.isEnabled = true; probeBtn.alpha = 1f

@@ -20,6 +20,8 @@ class HardwareKillSwitch(
 
     private var volUpHeld = false
     private var volDownHeld = false
+    private var volUpDownAtMs = 0L
+    private var volDownDownAtMs = 0L
     private var lastVolDownPressMs = 0L
 
     fun onKeyEvent(keyCode: Int, action: Int, repeatCount: Int, isAgentActive: Boolean): Boolean {
@@ -29,19 +31,25 @@ class HardwareKillSwitch(
             ACTION_DOWN -> {
                 if (repeatCount > 0) return false
                 val now = nowMs()
+                // Expire stuck held states if an ACTION_UP was dropped by the OS
+                if (volUpHeld && now - volUpDownAtMs > 2_000L) volUpHeld = false
+                if (volDownHeld && now - volDownDownAtMs > 2_000L) volDownHeld = false
+
                 if (keyCode == KEYCODE_VOLUME_UP) {
                     volUpHeld = true
+                    volUpDownAtMs = now
                     if (isAgentActive && volDownHeld) {
                         reset()
                         return true
                     }
                 } else {
                     volDownHeld = true
+                    volDownDownAtMs = now
                     if (isAgentActive && volUpHeld) {
                         reset()
                         return true
                     }
-                    if (isAgentActive && now - lastVolDownPressMs in 1..doublePressWindowMs) {
+                    if (isAgentActive && lastVolDownPressMs > 0L && now - lastVolDownPressMs in 0..doublePressWindowMs) {
                         reset()
                         return true
                     }
@@ -59,6 +67,8 @@ class HardwareKillSwitch(
     fun reset() {
         volUpHeld = false
         volDownHeld = false
+        volUpDownAtMs = 0L
+        volDownDownAtMs = 0L
         lastVolDownPressMs = 0L
     }
 }

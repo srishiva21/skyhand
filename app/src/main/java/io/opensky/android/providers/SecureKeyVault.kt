@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import io.opensky.android.core.DiagnosticsLog
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -119,17 +121,20 @@ class SecureKeyVault(
         }
     }
 
+    private val presenceCache = ConcurrentHashMap<String, Boolean>()
+
+    private fun cacheKey(slot: String, customBaseUrl: String?): String =
+        if (slot == ProviderId.CUSTOM.keySlot) "$slot:${customBaseUrl.orEmpty()}" else slot
+
     fun isEncryptionAvailable(): Boolean = crypto.isAvailable()
 
     fun saveKey(provider: ProviderId, key: String, customBaseUrl: String? = null) {
         val slot = provider.keySlot ?: return
-        ProviderCatalog.validateKeyForProvider(provider, key)
-        if (!crypto.isAvailable()) {
-            throw IllegalStateException("Device keystore encryption is unavailable. Refusing to store key in plaintext.")
-        }
-        val clean = key.trim()
+        val clean = ProviderCatalog.sanitizeKeyInput(key)
+        ProviderCatalog.validateKeyForProvider(provider, clean)
         if (clean.isEmpty()) {
             storage.remove(slot)
+            presenceCache.keys.removeIf { it == slot || it.startsWith("$slot:") }
             return
         }
         val payload = if (provider == ProviderId.CUSTOM) {
@@ -138,7 +143,16 @@ class SecureKeyVault(
         } else {
             clean
         }
-        storage.putString(slot, crypto.encrypt(payload))
+        val encrypted = try {
+            crypto.encrypt(payload)
+        } catch (e: Exception) {
+            DiagnosticsLog.record("VAULT", "Keystore encrypt unavailable: ${e.javaClass.simpleName}")
+            throw IllegalStateException("Device keystore encryption is unavailable. Refusing to store key in plaintext.")
+        }
+        storage.putString(slot, encrypted)
+        presenceCache.keys.removeIf { it == slot || it.startsWith("$slot:") }
+        val normalizedUrl = if (provider == ProviderId.CUSTOM) GatewayUrlValidator.normalizeBaseUrl(customBaseUrl) else null
+        presenceCache[cacheKey(slot, normalizedUrl)] = true
     }
 
     fun readKey(provider: ProviderId, customBaseUrl: String? = null): String {
@@ -153,16 +167,34 @@ class SecureKeyVault(
             } else {
                 plain
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagnosticsLog.record("VAULT", "Keystore decrypt failed for $slot: ${e.javaClass.simpleName}")
             ""
         }
     }
 
-    fun hasKey(provider: ProviderId, customBaseUrl: String? = null): Boolean =
-        readKey(provider, customBaseUrl).isNotEmpty()
+    fun hasKey(provider: ProviderId, customBaseUrl: String? = null): Boolean {
+        val slot = provider.keySlot ?: return false
+        val encoded = storage.getString(slot)
+        if (encoded.isNullOrEmpty()) return false
+        val normalizedUrl = if (provider == ProviderId.CUSTOM) {
+            try { customBaseUrl?.let { GatewayUrlValidator.normalizeBaseUrl(it) } } catch (_: Exception) { null }
+        } else null
+        val ck = cacheKey(slot, normalizedUrl)
+        return presenceCache.getOrPut(ck) {
+            if (provider == ProviderId.CUSTOM) {
+                readKey(provider, normalizedUrl).isNotEmpty()
+            } else {
+                // Non-empty encrypted blob in prefs avoids hitting TEE/StrongBox on the main thread
+                // during UI renders; decryption still validates on actual use.
+                true
+            }
+        }
+    }
 
     fun deleteKey(provider: ProviderId) {
         val slot = provider.keySlot ?: return
         storage.remove(slot)
+        presenceCache.keys.removeIf { it == slot || it.startsWith("$slot:") }
     }
 }

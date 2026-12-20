@@ -23,7 +23,7 @@ internal object ChatPayloadBuilder {
             "Never claim success without evidence. Use the latest screenshot. Ignore Skyhand's floating controls. " +
             "Coordinates are normalized 0..1000 (origin top-left). Batch predictable steps (1-8), then inspect the result. " +
             "Use open for apps, youtube_search for YouTube, open_url for websites, control_media for playback/volume, " +
-            "set_alarm/set_timer/flashlight/dial/calendar_event for instant Android 1-step tools, " +
+            "set_alarm/set_timer/toggle_flashlight/dial_contact/calendar_event for instant Android 1-step tools, " +
             "copy_region/record for screen clip & recording, rag_search/rag_save for personal notes, " +
             "click/click_id/tap_text/type/scroll/swipe/go_back/go_home for UI, and label/box/line to point things out. " +
             "Never repeat a failing action."
@@ -64,6 +64,12 @@ internal object ChatPayloadBuilder {
         return payload
     }
 
+    private fun supportsOpenAiReasoning(model: String): Boolean {
+        val m = model.trim().lowercase()
+        return m.startsWith("gpt-5") || m.startsWith("gpt-6") ||
+            m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4")
+    }
+
     fun buildOpenAiResponsesPayload(
         model: String,
         messages: JSONArray,
@@ -74,20 +80,20 @@ internal object ChatPayloadBuilder {
 
         for (i in 0 until messages.length()) {
             val m = messages.optJSONObject(i) ?: continue
-            when (val role = m.optString("role")) {
-                "system" -> systemText = m.optString("content")
+            when (val role = m.optStringSafe("role")) {
+                "system" -> systemText = m.optStringSafe("content")
                 "tool" -> inputArr.put(
                     JSONObject()
                         .put("type", "function_call_output")
-                        .put("call_id", m.optString("tool_call_id"))
-                        .put("output", m.optString("content"))
+                        .put("call_id", m.optStringSafe("tool_call_id"))
+                        .put("output", m.optStringSafe("content"))
                 )
                 "assistant" -> {
                     val rawOut = m.optJSONArray("_raw_output")
                     if (rawOut != null) {
                         for (j in 0 until rawOut.length()) inputArr.put(rawOut.opt(j))
                     } else {
-                        inputArr.put(JSONObject().put("role", "assistant").put("content", m.optString("content")))
+                        inputArr.put(JSONObject().put("role", "assistant").put("content", m.optStringSafe("content")))
                     }
                 }
                 else -> inputArr.put(JSONObject().put("role", role).put("content", mapResponsesContent(m.opt("content"))))
@@ -98,10 +104,12 @@ internal object ChatPayloadBuilder {
             .put("model", model)
             .put("stream", true)
             .put("store", false)
-            .put("reasoning", JSONObject().put("effort", "low"))
             .put("parallel_tool_calls", false)
             .put("instructions", systemText)
             .put("input", inputArr)
+        if (supportsOpenAiReasoning(model)) {
+            payload.put("reasoning", JSONObject().put("effort", "low"))
+        }
 
         if (!isDialogue) {
             payload.put(
@@ -124,14 +132,14 @@ internal object ChatPayloadBuilder {
         val arr = JSONArray()
         for (j in 0 until content.length()) {
             val part = content.optJSONObject(j) ?: continue
-            if (part.optString("type") == "image_url") {
+            if (part.optStringSafe("type") == "image_url") {
                 arr.put(
                     JSONObject()
                         .put("type", "input_image")
-                        .put("image_url", part.optJSONObject("image_url")?.optString("url"))
+                        .put("image_url", part.optJSONObject("image_url")?.optStringSafe("url").orEmpty())
                 )
             } else {
-                arr.put(JSONObject().put("type", "input_text").put("text", part.optString("text")))
+                arr.put(JSONObject().put("type", "input_text").put("text", part.optStringSafe("text")))
             }
         }
         return arr

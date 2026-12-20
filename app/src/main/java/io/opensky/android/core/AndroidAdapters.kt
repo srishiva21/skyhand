@@ -22,6 +22,7 @@ class AndroidUiController : UiController {
     override val isConnected: Boolean get() = svc != null
     override fun currentPackageName(): String? = svc?.currentPackageName()
     override fun screenSize(): Pair<Int, Int> = svc?.screenSize() ?: (1080 to 2400)
+    override fun screenDensity(): Float = svc?.resources?.displayMetrics?.density ?: 1f
     override fun captureControlList(namedSearch: Boolean): List<ControlMap.UiControl> =
         svc?.captureControlList(namedSearch).orEmpty()
     override suspend fun awaitPackageChange(prevPkg: String?, timeoutMs: Long): Boolean =
@@ -46,6 +47,7 @@ class AndroidUiController : UiController {
 class AndroidScreenSource(private val appContext: Context) : ScreenSource {
     override val isActive: Boolean get() = ScreenCaptureService.isRunning
     override fun latestThumb(): ScreenThumb? = ScreenCaptureService.latestThumb
+    override fun clearCachedFrames() = ScreenCaptureService.clearCachedFrames()
     override suspend fun captureFreshJpeg(timeoutMs: Long): ByteArray? =
         ScreenCaptureService.captureFreshFrame(timeoutMs)
     override suspend fun copyRegionToClipboard(nx: Int, ny: Int, nw: Int, nh: Int): String =
@@ -126,6 +128,7 @@ class AndroidSystemLauncher(
 }
 
 class AndroidSpeechOutput(private val tts: LocalTtsEngine) : SpeechOutput {
+    override val isSpeaking: Boolean get() = tts.isSpeaking
     override fun speak(text: String, language: String) = tts.speak(text, language)
     override fun stop() = tts.stop()
 }

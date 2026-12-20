@@ -165,11 +165,12 @@ object CommandParser {
                 return ActionStep(action = "copy_region", x = 0, y = 0, w = 1000, h = 1000)
         }
 
-        // Open URL & YouTube 1-step local execution
-        OPEN_URL_REGEX.matchEntire(text)?.let { m ->
+        // Open URL (preserve original case for case-sensitive paths/video IDs) & YouTube 1-step local execution
+        val rawNoPrefix = withoutCommandPrefix(input.trim()).replace(TRAILING_PUNCT, "").trim()
+        OPEN_URL_REGEX.matchEntire(rawNoPrefix)?.let { m ->
             return ActionStep(action = "open_url", text = m.groupValues[1])
         }
-        YOUTUBE_REGEX.matchEntire(text)?.let { m ->
+        YOUTUBE_REGEX.matchEntire(rawNoPrefix)?.let { m ->
             val query = m.groupValues[1].trim()
             if (query.isNotEmpty()) return ActionStep(action = "youtube_search", text = query)
         }
@@ -277,19 +278,23 @@ object CommandParser {
      * Decides if partial/early speech is a complete built-in command that can commit after ~260ms
      * instead of waiting the full 1.2s sentence pause.
      */
+    private val AMBIGUOUS_SINGLE_FAST_WORDS = setOf("play", "pause", "next", "previous", "back", "home", "resume")
+
     fun isCompleteFastCommand(
         text: String,
         localCommands: LocalCommands,
         language: String = "auto",
         knownAppMatcher: ((String) -> Boolean)? = null
     ): Boolean {
+        val norm = spoken(text)
+        if (norm in AMBIGUOUS_SINGLE_FAST_WORDS) return false
         val numCmd = NumberedControls.parseCommand(text, active = false, language = language)
         if (numCmd is NumberCommand.Show || numCmd is NumberCommand.Hide) return true
         val step = localCommands.peek(text, language, knownAppMatcher) ?: return false
-        if (step.action in setOf("scroll", "open", "copy_region", "go_back", "go_home", "open_recents", "open_notifications", "control_media")) {
+        if (step.action in setOf("scroll", "open", "copy_region", "go_back", "go_home", "open_recents", "open_notifications")) {
             return true
         }
-        return step.action == "press" && (isNavigation(step) || !spoken(text).startsWith("press"))
+        return step.action == "press" && (isNavigation(step) || !norm.startsWith("press"))
     }
 }
 

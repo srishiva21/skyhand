@@ -92,7 +92,7 @@ object CostClassifier {
     )
 
     private val HARMLESS = Regex(
-        "^(?:orders|order (?:by|history)|posts$|bookings$|payments?$|shared|move (?:up|down))$",
+        "^(?:orders|order (?:by|history)|posts$|bookings$|payments?$|shared|move (?:up|down)|call (?:log|history)|missed calls?)$",
         RegexOption.IGNORE_CASE
     )
     private val FORMAT_CHARS = Regex("\\p{Cf}")
@@ -101,13 +101,20 @@ object CostClassifier {
         RegexOption.IGNORE_CASE
     )
 
-    private val TERMINALS = Regex("termux|connectbot|juicessh|terminal|shell|ssh|adb", RegexOption.IGNORE_CASE)
+    private val TERMINALS = Regex(
+        "termux|connectbot|juicessh|terminal|(?:^|\\.)(?:shell|ssh|adb)(?:\\.|$)",
+        RegexOption.IGNORE_CASE
+    )
     private val MESSENGERS = Regex(
-        "whatsapp|telegram|signal|slack|discord|teams|messenger|orca|wechat|line|kakao|viber|skype|zoom|mms|messaging|sms|gmail|outlook|mail|instagram|snapchat|twitter|x\\.android",
+        "whatsapp|telegram|signal|slack|discord|teams|messenger|orca|wechat|(?:^|\\.)line(?:\\.|$)|kakao|viber|skype|zoom|(?:^|\\.)(?:mms|sms|mail)(?:\\.|$)|messaging|gmail|outlook|instagram|snapchat|twitter|x\\.android",
+        RegexOption.IGNORE_CASE
+    )
+    private val MAIL_APPS = Regex(
+        "gmail|outlook|k9mail|thunderbird|protonmail|(?:^|\\.)mail(?:\\.|$)",
         RegexOption.IGNORE_CASE
     )
     private val BANKING_AND_PAY = Regex(
-        "gpay|nbu\\.paisa|phonepe|paytm|paypal|venmo|cashapp|wallet|bank|upi|stripe|razorpay|cred|binance|coinbase|robinhood",
+        "gpay|nbu\\.paisa|phonepe|paytm|paypal|venmo|cashapp|squareup\\.cash|wallet|samsung\\.android\\.spay|bank|(?:^|\\.)(?:upi|cred)(?:\\.|$)|cred\\.club|stripe|razorpay|binance|coinbase|robinhood",
         RegexOption.IGNORE_CASE
     )
     private val INSTALLERS = Regex("packageinstaller|vending|settings", RegexOption.IGNORE_CASE)
@@ -164,6 +171,9 @@ object CostClassifier {
             return RiskKind.DELETE
         }
         if (chord == "primary+alt+v") return RiskKind.MOVE
+        if (chord == "primary+shift+d" && !appPackage.isNullOrBlank() && MAIL_APPS.containsMatchIn(appPackage)) {
+            return RiskKind.SEND
+        }
         if ((appPackage.isNullOrBlank() || TERMINALS.containsMatchIn(appPackage)) &&
             Regex("^(?:primary|ctrl)\\+(?:shift\\+)?v$").matches(chord)
         ) {
@@ -208,9 +218,13 @@ object CostClassifier {
                 found.add(labelRisk)
             } else if (!appPackage.isNullOrBlank() && BANKING_AND_PAY.containsMatchIn(appPackage)) {
                 found.add(RiskKind.PAY)
-            } else if (!appPackage.isNullOrBlank() && INSTALLERS.containsMatchIn(appPackage) && labelToCheck == null) {
+            } else if (!appPackage.isNullOrBlank() && INSTALLERS.containsMatchIn(appPackage) &&
+                (control == null || labelToCheck == null)
+            ) {
                 found.add(RiskKind.AGREE)
-            } else if (control == null && (labelToCheck == null || step.effect != ActionEffect.NONE)) {
+            } else if (control == null &&
+                (labelToCheck == null || step.action == "tap_text" || step.effect != ActionEffect.NONE)
+            ) {
                 found.add(RiskKind.UNKNOWN)
             }
         }

@@ -34,7 +34,7 @@ data class ServerInspectionResult(
 )
 
 class ConnectionTester(
-    private val client: OkHttpClient = defaultHttpClient()
+    private val client: OkHttpClient = SharedHttpPool.probeClient
 ) {
     companion object {
         // Red on the left, blue on the right (exact 64x32 test image from opensky-main/app/connections.js)
@@ -53,14 +53,7 @@ class ConnectionTester(
         private val RED_BLUE = Regex("red\\b[\\s\\S]*\\bblue", RegexOption.IGNORE_CASE)
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .addInterceptor(GatewayUrlValidator.HttpsEnforcingInterceptor())
-            .build()
+        fun defaultHttpClient(): OkHttpClient = SharedHttpPool.probeClient
     }
 
     private fun checkUrlAndHeader(provider: ProviderId, model: String): Pair<String, String?> {
@@ -122,15 +115,23 @@ class ConnectionTester(
         response.use { res ->
             val code = res.code
             if (code in 200..299) return@use
-            val detail = extractSafeErrorDetail(res.body?.string(), cleanKey)
+            val rawErr = try {
+                res.body?.let { SharedHttpPool.readBoundedUtf8(it, maxBytes = 64 * 1024) }
+            } catch (_: Exception) { null }
+            val detail = extractSafeErrorDetail(rawErr, cleanKey)
             val suffix = if (detail.isNotEmpty()) " ($detail)" else ""
+            val modelHint = if (provider == ProviderId.GOOGLE_LIVE || provider == ProviderId.GOOGLE) {
+                " Try Gemini 2.5 Flash or another model."
+            } else {
+                " Choose another model."
+            }
             val message = when {
-                code == 401 || code == 403 ->
+                code == 401 || code == 403 || (customHeader != null && code == 400) ->
                     "${provider.serviceName} rejected this key or permission [HTTP $code]$suffix."
                 code == 400 ->
                     "${provider.serviceName} rejected the request [HTTP 400]$suffix."
                 code == 404 ->
-                    "This key can’t use model “$model” [HTTP 404]$suffix. Try Gemini 2.5 Flash or another model."
+                    "This key can’t use model “$model” [HTTP 404]$suffix.$modelHint"
                 code == 402 || code == 429 ->
                     "${provider.serviceName} accepted the key, but your account hit credit/rate limits [HTTP $code]$suffix."
                 code >= 500 ->
@@ -147,10 +148,10 @@ class ConnectionTester(
         if (rawBody.isNullOrBlank()) return ""
         val extracted = try {
             val root = JSONObject(rawBody)
-            when (val err = root.opt("error")) {
-                is JSONObject -> err.optString("message").ifBlank { err.optString("status") }
+            when (val err = root.optNonNull("error")) {
+                is JSONObject -> err.optStringSafe("message").ifBlank { err.optStringSafe("status") }
                 is String -> err
-                else -> root.optString("message")
+                else -> root.optStringSafe("message")
             }
         } catch (_: Exception) {
             ""
@@ -169,14 +170,20 @@ class ConnectionTester(
     ): ServerInspectionResult = withContext(Dispatchers.IO) {
         val root = GatewayUrlValidator.normalizeBaseUrl(address)
         val openLan = GatewayUrlValidator.isOpenLanHttp(root)
-        val cleanKey = key.trim()
+        val cleanKey = ProviderCatalog.sanitizeKeyInput(key)
 
         if (explicitModelName.isNotBlank()) {
             val id = explicitModelName.trim()
             if (!VALID_MODEL.matches(id)) {
                 throw ConnectionRefusedException("That model name can’t be used.")
             }
-            val passed = probeVisionModel(root, id, cleanKey)
+            val passed = try {
+                probeVisionModel(root, id, cleanKey)
+            } catch (e: ConnectionRefusedException) {
+                throw e
+            } catch (_: Exception) {
+                throw ConnectionRefusedException("Couldn’t test model “$id” on this server. Check the URL and model name.")
+            }
             return@withContext ServerInspectionResult(
                 root = root,
                 openLanHttp = openLan,
@@ -186,7 +193,7 @@ class ConnectionTester(
 
         val modelsPath = GatewayUrlValidator.chatCompletionsPath(root).replace("/chat/completions", "/models")
         val listJson = try {
-            serverRequest(root, modelsPath, cleanKey, null, 8_000L)
+            serverRequest(root, modelsPath, cleanKey, null, 8_000L, allowMissingModels = true)
         } catch (e: ConnectionRefusedException) {
             throw e
         } catch (_: Exception) {
@@ -197,7 +204,7 @@ class ConnectionTester(
         val ids = LinkedHashSet<String>()
         if (dataArr != null) {
             for (i in 0 until dataArr.length()) {
-                val id = dataArr.optJSONObject(i)?.optString("id")?.trim().orEmpty()
+                val id = dataArr.optJSONObject(i)?.optStringSafe("id")?.trim().orEmpty()
                 if (id.isNotEmpty() && VALID_MODEL.matches(id) && !UNLIKELY_VISION.containsMatchIn(id)) {
                     ids.add(id)
                 }
@@ -240,10 +247,12 @@ class ConnectionTester(
         path: String,
         key: String,
         body: JSONObject?,
-        timeoutMs: Long
+        timeoutMs: Long,
+        allowMissingModels: Boolean = false
     ): JSONObject {
         val callClient = client.newBuilder()
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs + 10_000L, TimeUnit.MILLISECONDS)
             .build()
         val req = Request.Builder().url(root + path).apply {
             if (key.isNotEmpty()) header("Authorization", "Bearer $key")
@@ -259,35 +268,56 @@ class ConnectionTester(
             if (r.code == 401 || r.code == 403) {
                 throw ConnectionRefusedException("This server needs a key, or didn’t accept the one you entered.")
             }
-            if (!r.isSuccessful) {
-                throw IllegalStateException("HTTP ${r.code}")
+            if (allowMissingModels && r.code in setOf(404, 405, 501)) {
+                return JSONObject()
             }
-            val raw = r.body?.string() ?: throw IllegalStateException("Empty response")
-            return JSONObject(raw)
+            if (!r.isSuccessful) {
+                throw HttpStatusException(r.code)
+            }
+            val respBody = r.body ?: throw IllegalStateException("Empty response")
+            val raw = SharedHttpPool.readBoundedUtf8(respBody, maxBytes = 2 * 1024 * 1024)
+            return try {
+                JSONObject(raw)
+            } catch (_: Exception) {
+                throw IllegalStateException("Invalid server JSON")
+            }
         }
     }
 
+    private class HttpStatusException(val code: Int) : IllegalStateException("HTTP $code")
+
     private fun probeVisionModel(root: String, model: String, key: String): Boolean {
         val chatPath = GatewayUrlValidator.chatCompletionsPath(root)
-        val userContent = JSONArray()
-            .put(
-                JSONObject()
-                    .put("type", "text")
-                    .put("text", "This picture has two colors side by side. Name the color on the left, then the color on the right. Answer with two words.")
-            )
-            .put(
-                JSONObject()
-                    .put("type", "image_url")
-                    .put("image_url", JSONObject().put("url", TEST_PICTURE_DATA_URL))
-            )
-        val payload = JSONObject()
-            .put("model", model)
-            .put("max_tokens", 300)
-            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userContent)))
+        fun makePayload(maxTokens: Int?): JSONObject {
+            val userContent = JSONArray()
+                .put(
+                    JSONObject()
+                        .put("type", "text")
+                        .put("text", "This picture has two colors side by side. Name the color on the left, then the color on the right. Answer with two words.")
+                )
+                .put(
+                    JSONObject()
+                        .put("type", "image_url")
+                        .put("image_url", JSONObject().put("url", TEST_PICTURE_DATA_URL))
+                )
+            return JSONObject()
+                .put("model", model)
+                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userContent)))
+                .apply { if (maxTokens != null) put("max_tokens", maxTokens) }
+        }
 
-        val reply = serverRequest(root, chatPath, key, payload, 30_000L)
+        var reply = try {
+            serverRequest(root, chatPath, key, makePayload(300), 60_000L)
+        } catch (e: HttpStatusException) {
+            if (e.code == 400) serverRequest(root, chatPath, key, makePayload(null), 60_000L)
+            else throw e
+        }
+        val finish = reply.optJSONArray("choices")?.optJSONObject(0)?.optStringOrNull("finish_reason")
+        if (finish == "length") {
+            reply = serverRequest(root, chatPath, key, makePayload(4000), 60_000L)
+        }
         val msg = SseStreamParser.parseWholeMessage(reply)
-        val text = msg.content.orEmpty()
-        return RED_BLUE.containsMatchIn(text)
+        if (msg.toolCalls.isNotEmpty()) return false
+        return RED_BLUE.containsMatchIn(msg.content.orEmpty())
     }
 }

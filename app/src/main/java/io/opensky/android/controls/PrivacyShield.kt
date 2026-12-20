@@ -14,11 +14,11 @@ object PrivacyShield {
         RegexOption.IGNORE_CASE
     )
     private val AUTHENTICATORS = Regex(
-        "authenticator2|authy|azureauthenticator|aegis|ente\\.auth|duo\\.mobile|okta\\.android\\.auth",
+        "authenticator2|authy|azure\\.?authenticator|aegis|ente\\.auth|duo\\.?mobile|duosecurity\\.duomobile|okta\\.android\\.auth",
         RegexOption.IGNORE_CASE
     )
     private val BANKING_AND_WALLETS = Regex(
-        "nbu\\.paisa|gpay|phonepe|paytm|paypal|venmo|cashapp|upi|cred\\.club|bank|sbi\\.|hdfc|icici|axisbank|chase|bofa|wellsfargo|citibank|revolut|wise\\.|metamask|coinbase|trustwallet|phantom\\.app|binance",
+        "nbu\\.paisa|gpay|phonepe|paytm|paypal|venmo|cashapp|squareup\\.cash|walletnfcrel|samsung\\.android\\.spay|robinhood|(?:^|\\.)(?:upi|wise|chase)(?:\\.|$)|cred\\.club|bank|sbi\\.|hdfc|icici|axisbank|bofa|wellsfargo|citibank|revolut|metamask|coinbase|trustwallet|phantom\\.app|app\\.phantom|binance",
         RegexOption.IGNORE_CASE
     )
 

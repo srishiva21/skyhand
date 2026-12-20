@@ -24,23 +24,25 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.opensky.android.R
 import io.opensky.android.controls.ScreenThumb
+import io.opensky.android.core.DiagnosticsLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /**
- * In-memory MediaProjection screen vision service with GPU row-stride packing,
- * dynamic rotation handling, and zero disk writes during normal agent turns.
+ * In-memory MediaProjection screen vision service with 1280px crisp captures,
+ * zero-copy RGBA thumbnail sampling, multi-waiter broadcast, and thread-safe rotation/recording.
  */
 class ScreenCaptureService : Service() {
     companion object {
@@ -48,31 +50,47 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "result_data"
         private const val NOTIFICATION_ID = 22
-        private const val IDLE_ENCODE_INTERVAL_MS = 900L
-        private const val MAX_CAPTURE_DIM = 896
-        private const val JPEG_QUALITY = 68
+        private const val IDLE_ENCODE_INTERVAL_MS = 650L
+        private const val MAX_CAPTURE_DIM = 1280
+        private const val JPEG_QUALITY = 78
 
         private val forceEncodeNext = AtomicBoolean(true)
-        private val frameWaiter = AtomicReference<CompletableDeferred<ByteArray?>?>(null)
+        private val frameWaiters = CopyOnWriteArrayList<CompletableDeferred<ByteArray?>>()
 
         @Volatile var latestJpeg: ByteArray? = null
             private set
         @Volatile var latestThumb: ScreenThumb? = null
             private set
+        @Volatile var latestFrameAtMs: Long = 0L
+            private set
         @Volatile var isRunning: Boolean = false
             private set
         @Volatile var activeInstance: ScreenCaptureService? = null
             private set
+        @Volatile var onRunningChanged: ((Boolean) -> Unit)? = null
 
         fun requestFreshFrame() { forceEncodeNext.set(true) }
 
+        fun clearCachedFrames() {
+            latestJpeg = null
+            latestThumb = null
+            latestFrameAtMs = 0L
+        }
+
         suspend fun captureFreshFrame(timeoutMs: Long = 220L): ByteArray? {
             if (!isRunning) return null
+            val requestedAt = SystemClock.elapsedRealtime()
             val waiter = CompletableDeferred<ByteArray?>()
-            frameWaiter.set(waiter)
+            frameWaiters.add(waiter)
             forceEncodeNext.set(true)
+            // If an image already arrived while we were registering, return it immediately
+            val existing = latestJpeg
+            if (existing != null && latestFrameAtMs >= requestedAt) {
+                frameWaiters.remove(waiter)
+                return existing
+            }
             val fresh = withTimeoutOrNull(timeoutMs) { waiter.await() }
-            frameWaiter.compareAndSet(waiter, null)
+            frameWaiters.remove(waiter)
             return fresh ?: latestJpeg
         }
 
@@ -85,6 +103,13 @@ class ScreenCaptureService : Service() {
             val svc = activeInstance ?: return "Enable Screen Vision first to record the screen."
             return svc.recordSilentClipInternal(seconds.coerceIn(1, 15))
         }
+
+        private fun completeAllWaiters(bytes: ByteArray?) {
+            if (frameWaiters.isEmpty()) return
+            val snap = ArrayList(frameWaiters)
+            frameWaiters.removeAll(snap.toSet())
+            for (w in snap) w.complete(bytes)
+        }
     }
 
     private var projection: MediaProjection? = null
@@ -92,15 +117,14 @@ class ScreenCaptureService : Service() {
     private var display: VirtualDisplay? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
-    private var lastEncodeMs: Long = 0L
+    @Volatile private var lastEncodeMs: Long = 0L
 
-    private var captureWidth: Int = 0
-    private var captureHeight: Int = 0
+    @Volatile private var captureWidth: Int = 0
+    @Volatile private var captureHeight: Int = 0
     @Volatile private var isRecording: Boolean = false
     private var reusableBitmap: Bitmap? = null
     private var reusablePackedBytes: ByteArray? = null
-    private var reusablePixels: IntArray? = null
-    private val reusableBaos = ByteArrayOutputStream(32_768)
+    private val reusableBaos = ByteArrayOutputStream(65_536)
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() { cleanupCapture(); stopSelf() }
@@ -114,7 +138,7 @@ class ScreenCaptureService : Service() {
         } else @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_DATA)
 
         if (code != Activity.RESULT_OK || data == null) { stopSelf(); return START_NOT_STICKY }
-        startForegroundNotification()
+        if (!startForegroundNotification()) { stopSelf(); return START_NOT_STICKY }
         startCapture(code, data)
         return START_NOT_STICKY
     }
@@ -127,7 +151,7 @@ class ScreenCaptureService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) { cleanupCapture(); stopSelf() }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(): Boolean {
         val channelId = "skyhand_capture"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -140,15 +164,22 @@ class ScreenCaptureService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .build()
 
-        var fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
         val withMic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else fgsType
 
-        try {
+        return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, withMic)
-        } catch (_: SecurityException) {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            true
+        } catch (_: Exception) {
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+                true
+            } catch (e: Exception) {
+                DiagnosticsLog.record("CAPTURE", "FGS start failed: ${e.javaClass.simpleName}")
+                false
+            }
         }
     }
 
@@ -177,14 +208,38 @@ class ScreenCaptureService : Service() {
         cleanupCapture()
         forceEncodeNext.set(true)
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val mediaProjection = manager.getMediaProjection(code, data) ?: run { stopSelf(); return }
+        val mediaProjection = try {
+            manager.getMediaProjection(code, data)
+        } catch (e: Exception) {
+            DiagnosticsLog.record("CAPTURE", "MediaProjection token rejected: ${e.javaClass.simpleName}")
+            null
+        } ?: run { stopSelf(); return }
+
         projection = mediaProjection
         val thread = HandlerThread("SkyhandScreenCapture").apply { start() }
         val handler = Handler(thread.looper)
         captureThread = thread; captureHandler = handler
         mediaProjection.registerCallback(projectionCallback, handler)
         activeInstance = this
-        handler.post { rebuildDisplayForCurrentMetrics(); isRunning = true }
+        handler.post {
+            val ok = rebuildDisplayForCurrentMetrics()
+            if (ok) {
+                isRunning = true
+                onRunningChanged?.invoke(true)
+            } else {
+                cleanupCapture()
+                stopSelf()
+            }
+        }
+    }
+
+    private fun runOnCaptureThreadSync(block: () -> Unit) {
+        val h = captureHandler ?: return
+        val t = captureThread ?: return
+        if (!t.isAlive || Thread.currentThread() === t) { block(); return }
+        val latch = CountDownLatch(1)
+        h.post { try { block() } finally { latch.countDown() } }
+        try { latch.await(800, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
     }
 
     private suspend fun recordSilentClipInternal(seconds: Int): String {
@@ -195,35 +250,46 @@ class ScreenCaptureService : Service() {
             CaptureClipRecorder.recordSilentMp4(
                 context = this,
                 mediaProjection = mediaProjection,
-                existingDisplay = display,
                 realW = realW,
                 realH = realH,
                 density = density,
-                seconds = seconds
-            ) {
-                captureHandler?.post {
-                    val d = display; val r = reader
-                    if (d != null && r != null && captureWidth > 0 && captureHeight > 0) {
-                        val (_, _, dens) = getRealScreenMetrics()
-                        try { d.resize(captureWidth, captureHeight, dens); d.surface = r.surface }
-                        catch (_: Exception) { rebuildDisplayForCurrentMetrics() }
+                seconds = seconds,
+                onAttachSurface = { surface: Surface, vw: Int, vh: Int, dens: Int ->
+                    var attached = false
+                    runOnCaptureThreadSync {
+                        val d = display
+                        if (d != null) {
+                            try { d.resize(vw, vh, dens); d.surface = surface; attached = true } catch (_: Exception) {}
+                        }
+                    }
+                    attached
+                },
+                onRestoreDisplay = {
+                    runOnCaptureThreadSync {
+                        val d = display; val r = reader
+                        if (d != null && r != null && captureWidth > 0 && captureHeight > 0) {
+                            val (_, _, dens) = getRealScreenMetrics()
+                            try { d.resize(captureWidth, captureHeight, dens); d.surface = r.surface }
+                            catch (_: Exception) { rebuildDisplayForCurrentMetrics() }
+                        }
                     }
                 }
-            }
+            )
         } finally {
             isRecording = false
         }
     }
 
-    private fun rebuildDisplayForCurrentMetrics() {
-        val mediaProjection = projection ?: return
-        val handler = captureHandler ?: return
+    private fun rebuildDisplayForCurrentMetrics(): Boolean {
+        val mediaProjection = projection ?: return false
+        val handler = captureHandler ?: return false
         val (realW, realH, density) = getRealScreenMetrics()
         val (width, height) = computeScaledSize(realW, realH)
-        if (width == captureWidth && height == captureHeight && display != null && reader != null) return
+        if (width == captureWidth && height == captureHeight && display != null && reader != null) return true
 
         try { display?.release() } catch (_: Exception) {}; display = null
         try { reader?.close() } catch (_: Exception) {}; reader = null
+        clearCachedFrames()
         captureWidth = width; captureHeight = height
 
         val imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
@@ -232,9 +298,10 @@ class ScreenCaptureService : Service() {
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
                 val now = SystemClock.elapsedRealtime()
-                val forced = forceEncodeNext.compareAndSet(true, false)
+                val waiting = frameWaiters.isNotEmpty()
+                val forced = waiting || forceEncodeNext.get()
                 if (!forced && now - lastEncodeMs < IDLE_ENCODE_INTERVAL_MS && latestJpeg != null) return@setOnImageAvailableListener
-                lastEncodeMs = now
+                if (image.width != width || image.height != height) return@setOnImageAvailableListener
 
                 val plane = image.planes[0]
                 val buffer = plane.buffer
@@ -247,8 +314,13 @@ class ScreenCaptureService : Service() {
                     reusableBitmap = bmp
                 }
 
+                // Zero-copy thumbnail directly from RGBA plane buffer
+                buffer.rewind()
+                val thumb = ScreenThumb.fromRgbaBuffer(buffer, plane.rowStride, width, height, maxDim = 128, capturedAtMs = now)
+
                 val tightRowBytes = width * 4
                 val neededTightBytes = tightRowBytes * height
+                buffer.rewind()
                 if (plane.rowStride == tightRowBytes && buffer.remaining() >= neededTightBytes) {
                     bmp.copyPixelsFromBuffer(buffer)
                 } else {
@@ -266,53 +338,55 @@ class ScreenCaptureService : Service() {
                     bmp.copyPixelsFromBuffer(ByteBuffer.wrap(packed, 0, neededTightBytes))
                 }
 
-                var pix = reusablePixels
-                if (pix == null || pix.size < width * height) {
-                    pix = IntArray(width * height); reusablePixels = pix
-                }
-                bmp.getPixels(pix, 0, width, 0, 0, width, height)
-                latestThumb = ScreenThumb.fromArgbPixels(pix, width, height, maxDim = 128, capturedAtMs = now)
-
                 reusableBaos.reset()
                 bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, reusableBaos)
                 val jpegBytes = reusableBaos.toByteArray()
+
+                // Commit state & clear forceEncodeNext ONLY after successful encode
+                forceEncodeNext.set(false)
+                lastEncodeMs = now
+                latestThumb = thumb
                 latestJpeg = jpegBytes
-                frameWaiter.getAndSet(null)?.complete(jpegBytes)
+                latestFrameAtMs = now
+                completeAllWaiters(jpegBytes)
             } catch (_: Exception) {
             } finally {
                 image.close()
             }
         }, handler)
 
-        display = mediaProjection.createVirtualDisplay(
-            "SkyhandCapture", width, height, density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader.surface, null, handler
-        )
-        forceEncodeNext.set(true)
+        return try {
+            display = mediaProjection.createVirtualDisplay(
+                "SkyhandCapture", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, imageReader.surface, null, handler
+            )
+            forceEncodeNext.set(true)
+            true
+        } catch (e: Exception) {
+            DiagnosticsLog.record("CAPTURE", "createVirtualDisplay failed: ${e.javaClass.simpleName}")
+            false
+        }
     }
 
     private fun cleanupCapture() {
         if (activeInstance === this) activeInstance = null
+        val wasRunning = isRunning
         isRunning = false
-        frameWaiter.getAndSet(null)?.complete(null)
-        val handler = captureHandler; val thread = captureThread
-        if (handler != null && thread != null && thread.isAlive && Thread.currentThread() !== thread) {
-            val latch = CountDownLatch(1)
-            handler.post { releaseInternalResources(); latch.countDown() }
-            try { latch.await(500, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
-        } else releaseInternalResources()
+        if (wasRunning) onRunningChanged?.invoke(false)
+        completeAllWaiters(null)
+        runOnCaptureThreadSync { releaseInternalResources() }
 
         try { projection?.unregisterCallback(projectionCallback); projection?.stop() } catch (_: Exception) {}
         projection = null
-        thread?.quitSafely(); captureThread = null; captureHandler = null
-        latestJpeg = null; latestThumb = null
+        captureThread?.quitSafely(); captureThread = null; captureHandler = null
+        clearCachedFrames()
     }
 
     private fun releaseInternalResources() {
         try { display?.release() } catch (_: Exception) {}; display = null
         try { reader?.close() } catch (_: Exception) {}; reader = null
         try { reusableBitmap?.recycle() } catch (_: Exception) {}; reusableBitmap = null
-        reusablePackedBytes = null; reusablePixels = null
+        reusablePackedBytes = null
         captureWidth = 0; captureHeight = 0
     }
 

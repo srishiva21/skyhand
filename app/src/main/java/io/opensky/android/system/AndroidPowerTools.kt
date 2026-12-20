@@ -17,7 +17,7 @@ object PowerToolParsers {
     data class TimerSpec(val seconds: Int, val label: String)
 
     private val ALARM_REGEX = Regex(
-        "^(?:set (?:an )?alarm(?: for)?|alarm(?: for)?) (\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?(?:\\s+(.+))?$",
+        "^(?:set (?:an )?alarm(?: for)?|alarm(?: for)?) (\\d{1,2})(?::(\\d{2}))?\\s*(a\\.?m\\.?|p\\.?m\\.?)?(?:\\s+(.+))?$",
         RegexOption.IGNORE_CASE
     )
     private val TIMER_REGEX = Regex(
@@ -35,9 +35,10 @@ object PowerToolParsers {
         val m = ALARM_REGEX.matchEntire(text.trim()) ?: return null
         var hour = m.groupValues[1].toIntOrNull() ?: return null
         val minute = m.groupValues[2].toIntOrNull() ?: 0
-        val ampm = m.groupValues[3].lowercase()
+        val ampm = m.groupValues[3].replace(".", "").lowercase()
         val label = m.groupValues[4].trim()
         if (minute !in 0..59) return null
+        if (ampm.isNotEmpty() && hour !in 1..12) return null
         if (ampm == "pm" && hour in 1..11) hour += 12
         if (ampm == "am" && hour == 12) hour = 0
         if (hour !in 0..23) return null
@@ -46,16 +47,16 @@ object PowerToolParsers {
 
     fun parseTimer(text: String): TimerSpec? {
         val m = TIMER_REGEX.matchEntire(text.trim()) ?: return null
-        val qty = m.groupValues[1].toIntOrNull() ?: return null
-        if (qty <= 0) return null
+        val qty = m.groupValues[1].toLongOrNull() ?: return null
+        if (qty <= 0L) return null
         val unit = m.groupValues[2].lowercase()
         val seconds = when {
-            unit.startsWith("h") -> qty * 3600
-            unit.startsWith("m") -> qty * 60
+            unit.startsWith("h") -> if (qty > 24L) return null else qty * 3600L
+            unit.startsWith("m") -> if (qty > 1440L) return null else qty * 60L
             else -> qty
         }
-        if (seconds !in 1..86400) return null
-        return TimerSpec(seconds, m.groupValues[3].trim())
+        if (seconds !in 1L..86400L) return null
+        return TimerSpec(seconds.toInt(), m.groupValues[3].trim())
     }
 
     fun parseFlashlight(text: String): String? {
@@ -83,10 +84,16 @@ object AndroidPowerTools {
     @Volatile
     private var torchState = false
 
+    @Volatile
+    private var torchCallbackRegistered = false
+
     fun setAlarm(launchContext: Context, specText: String, title: String? = null): String {
-        val parsed = PowerToolParsers.parseAlarm("set alarm $specText")
+        val base = PowerToolParsers.parseAlarm("set alarm $specText")
             ?: parseRawHourMinute(specText, title.orEmpty())
             ?: return "Use format HH:MM (e.g. 07:30)."
+        val parsed = if (base.label.isEmpty() && !title.isNullOrBlank()) {
+            base.copy(label = title.trim())
+        } else base
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, parsed.hour)
             putExtra(AlarmClock.EXTRA_MINUTES, parsed.minute)
@@ -130,6 +137,16 @@ object AndroidPowerTools {
     fun toggleFlashlight(context: Context, mode: String): String {
         return try {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            if (!torchCallbackRegistered) {
+                torchCallbackRegistered = true
+                try {
+                    cm.registerTorchCallback(object : CameraManager.TorchCallback() {
+                        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                            torchState = enabled
+                        }
+                    }, null)
+                } catch (_: Exception) {}
+            }
             val camId = cm.cameraIdList.firstOrNull { id ->
                 cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             } ?: return "No flashlight found on this device."
@@ -163,7 +180,7 @@ object AndroidPowerTools {
     fun dialNumber(launchContext: Context, rawNumber: String): String {
         val clean = rawNumber.replace(Regex("[^+0-9*#]"), "")
         if (clean.isEmpty()) return "Invalid phone number."
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")).apply {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", clean, null)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {

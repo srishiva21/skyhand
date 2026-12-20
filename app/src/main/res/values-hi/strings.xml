@@ -74,7 +74,7 @@
     <string name="safety_ask_lead">भुगतान, हटाने और कमांड के लिए हमेशा उंगली से टैप आवश्यक है।</string>
     <string name="safety_mode_matters">जब ज़रूरी हो (अनुशंसित) — भुगतान, भेजना, हटाना, इंस्टॉल</string>
     <string name="safety_mode_all">हर टैप और टेक्स्ट पर — अधिकतम नियंत्रण</string>
-    <string name="safety_mode_never">कभी न पूछें (20 कार्यों के बाद खुलता है)</string>
+    <string name="safety_mode_never">कभी न पूछें (20 कार्यों के बाद खुलता है; AI बदलने पर रीसेट होता है)</string>
     <string name="safety_new_user_guard">सुरक्षा गार्ड सक्रिय: “कभी न पूछें” चुनने से पहले 20 कार्य पूरे करें (%1$d/20 पूर्ण)।</string>
     <string name="safety_voice_title">आवाज़ और गोपनीयता</string>
     <string name="safety_who_hears_fmt">अभी आपकी आवाज़ कौन सुनता है: %1$s</string>
@@ -140,6 +140,7 @@
     <string name="btn_cancel">रद्द करें</string>
     <string name="btn_delete">हटाएँ</string>
     <string name="btn_run">चलाएँ</string>
+    <string name="btn_stop">रोकें</string>
     <string name="btn_close">बंद करें</string>
     <string name="btn_continue">आगे बढ़ें</string>
     <string name="btn_back">पीछे</string>

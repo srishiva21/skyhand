@@ -74,7 +74,7 @@
     <string name="safety_ask_lead">Pembayaran, penghapusan, dan perintah selalu memerlukan ketukan jari langsung.</string>
     <string name="safety_mode_matters">Saat penting (Disarankan) — bayar, kirim, hapus, instal</string>
     <string name="safety_mode_all">Setiap ketukan dan teks — kontrol penuh</string>
-    <string name="safety_mode_never">Jangan tanya (terbuka setelah 20 tugas)</string>
+    <string name="safety_mode_never">Jangan tanya (terbuka setelah 20 tugas; direset jika ganti AI)</string>
     <string name="safety_new_user_guard">Pelindung pengguna baru aktif: selesaikan 20 tugas sebelum mengaktifkan “Jangan tanya” (%1$d/20).</string>
     <string name="safety_voice_title">Suara &amp; privasi</string>
     <string name="safety_who_hears_fmt">Suara Anda saat ini didengar oleh: %1$s</string>
@@ -139,6 +139,7 @@
     <string name="btn_cancel">Batal</string>
     <string name="btn_delete">Hapus</string>
     <string name="btn_run">Jalankan</string>
+    <string name="btn_stop">Berhenti</string>
     <string name="btn_close">Tutup</string>
     <string name="btn_continue">Lanjutkan</string>
     <string name="btn_back">Kembali</string>

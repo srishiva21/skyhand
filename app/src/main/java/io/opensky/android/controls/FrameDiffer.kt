@@ -1,5 +1,6 @@
 package io.opensky.android.controls
 
+import java.nio.ByteBuffer
 import kotlin.math.abs
 
 /**
@@ -59,6 +60,42 @@ class ScreenThumb(
             }
             return ScreenThumb(tw, th, out, capturedAtMs)
         }
+
+        /**
+         * Zero-copy direct RGBA stride sampler (avoids 1.4-3.7 MB Bitmap.getPixels() copies).
+         */
+        fun fromRgbaBuffer(
+            buffer: ByteBuffer,
+            rowStride: Int,
+            srcWidth: Int,
+            srcHeight: Int,
+            maxDim: Int = 128,
+            capturedAtMs: Long = System.currentTimeMillis()
+        ): ScreenThumb {
+            if (srcWidth <= 0 || srcHeight <= 0 || rowStride < srcWidth * 4) {
+                return ScreenThumb(0, 0, ByteArray(0), capturedAtMs)
+            }
+            val scale = if (maxOf(srcWidth, srcHeight) > maxDim) maxDim.toFloat() / maxOf(srcWidth, srcHeight) else 1f
+            val tw = (srcWidth * scale).toInt().coerceAtLeast(1)
+            val th = (srcHeight * scale).toInt().coerceAtLeast(1)
+            val out = ByteArray(tw * th)
+            val limit = buffer.limit()
+            for (y in 0 until th) {
+                val sy = (y * srcHeight) / th
+                val rowOff = sy * rowStride
+                val dstOff = y * tw
+                for (x in 0 until tw) {
+                    val sx = (x * srcWidth) / tw
+                    val idx = rowOff + sx * 4
+                    if (idx + 2 >= limit) continue
+                    val r = buffer.get(idx).toInt() and 0xFF
+                    val g = buffer.get(idx + 1).toInt() and 0xFF
+                    val b = buffer.get(idx + 2).toInt() and 0xFF
+                    out[dstOff + x] = ((r * 77 + g * 150 + b * 29) ushr 8).toByte()
+                }
+            }
+            return ScreenThumb(tw, th, out, capturedAtMs)
+        }
     }
 }
 
@@ -74,7 +111,8 @@ object FrameDiffer {
         b: ScreenThumb?,
         area: NormArea? = null,
         maxChangedRatio: Double = 0.035,
-        pixelDeltaThreshold: Int = 18
+        pixelDeltaThreshold: Int = 18,
+        minChangedPixels: Int = 0
     ): Boolean {
         if (a == null || b == null) return true
         if (a === b) return true
@@ -97,6 +135,7 @@ object FrameDiffer {
             }
         }
         if (total == 0) return true
+        if (minChangedPixels > 0 && total >= minChangedPixels * 2 && changed < minChangedPixels) return true
         return (changed.toDouble() / total.toDouble()) <= maxChangedRatio
     }
 

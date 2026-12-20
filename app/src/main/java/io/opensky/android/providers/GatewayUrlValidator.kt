@@ -21,7 +21,7 @@ object GatewayUrlValidator {
 
     fun isLoopback(host: String): Boolean {
         val h = host.lowercase()
-        return h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "::1"
+        return h == "localhost" || h == "127.0.0.1"
     }
 
     fun isPrivateHost(host: String): Boolean {

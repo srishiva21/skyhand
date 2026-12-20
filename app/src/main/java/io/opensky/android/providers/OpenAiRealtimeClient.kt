@@ -1,5 +1,6 @@
 package io.opensky.android.providers
 
+import io.opensky.android.commands.ActionStep
 import io.opensky.android.commands.ActionValidator
 import io.opensky.android.commands.LanguagePhrases
 import kotlinx.coroutines.CompletableDeferred
@@ -22,12 +23,15 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * OpenAI Realtime WebSocket session client (`gpt-realtime`) with generation guards,
- * serialized tool execution, 15s connect timeout, and 30s turn watchdog.
+ * OpenAI Realtime WebSocket session client (`gpt-realtime`) with single-flight connect,
+ * socket-generation guards, full batch validation before execution, barge-in flush,
+ * and 30s turn watchdog paused during approvals.
  */
 class OpenAiRealtimeClient(
     private val apiKey: String,
@@ -35,14 +39,18 @@ class OpenAiRealtimeClient(
     private val language: String = "auto",
     private val preferences: String = "",
     private val callbacks: LiveClientCallbacks,
-    private val httpClient: OkHttpClient = GeminiLiveClient.sharedWsClient(),
+    private val httpClient: OkHttpClient = SharedHttpPool.webSocketClient,
     private val overrideUrl: String? = null
 ) : LiveSessionClient {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connectMutex = Mutex()
     private val toolMutex = Mutex()
     private val generation = AtomicInteger(0)
-    private val seenCallIds = HashSet<String>()
+    private val socketGen = AtomicLong(0L)
+    private val seenCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val replyLock = Any()
+    private val replyBuf = StringBuilder()
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var ready = false
@@ -50,7 +58,7 @@ class OpenAiRealtimeClient(
     @Volatile private var pendingResponse = false
     @Volatile private var currentResponseId: String? = null
     @Volatile private var rounds = 0
-    @Volatile private var replyBuf = StringBuilder()
+    @Volatile private var readyDeferred: CompletableDeferred<Unit>? = null
     private var deadlineJob: Job? = null
 
     override val inputSampleRate: Int = 24000
@@ -70,19 +78,41 @@ class OpenAiRealtimeClient(
 
     override suspend fun connect() = withContext(Dispatchers.IO) {
         if (closed || (ready && socket != null)) return@withContext
-        val deferred = CompletableDeferred<Unit>()
+        val deferred = connectMutex.withLock {
+            if (closed || (ready && socket != null)) return@withContext
+            val existing = readyDeferred
+            if (existing != null && !existing.isCompleted) {
+                existing
+            } else {
+                CompletableDeferred<Unit>().also { d ->
+                    readyDeferred = d
+                    openSocket(d)
+                }
+            }
+        }
+        try {
+            withTimeout(GeminiLiveClient.CONNECT_TIMEOUT_MS) { deferred.await() }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            socketGen.incrementAndGet()
+            socket?.close(1000, "Connect timeout")
+            socket = null; ready = false
+            throw IllegalStateException("OpenAI Realtime connection timed out. Check your network and API key.")
+        }
+    }
+
+    private fun openSocket(deferred: CompletableDeferred<Unit>) {
+        val sGen = socketGen.incrementAndGet()
         val socketFailed = AtomicBoolean(false)
         val url = overrideUrl ?: ("wss://api.openai.com/v1/realtime?model=" + URLEncoder.encode(model, "UTF-8"))
         val req = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer ${apiKey.trim()}")
+            .header("Authorization", "Bearer ${ProviderCatalog.sanitizeKeyInput(apiKey)}")
             .build()
 
         val ws = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (closed || socketFailed.get()) {
-                    webSocket.close(1000, "Closed")
-                    return
+                if (socketGen.get() != sGen || closed || socketFailed.get()) {
+                    webSocket.close(1000, "Closed"); return
                 }
                 socket = webSocket
                 val toolObj = JSONObject()
@@ -118,6 +148,9 @@ class OpenAiRealtimeClient(
                                 )
                         )
                     )
+                if (model.startsWith("gpt-realtime-2.1")) {
+                    sessionObj.put("reasoning", JSONObject().put("effort", "low"))
+                }
                 webSocket.send(JSONObject().put("type", "session.update").put("session", sessionObj).toString())
                 ready = true
                 if (!deferred.isCompleted) deferred.complete(Unit)
@@ -125,13 +158,13 @@ class OpenAiRealtimeClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (!closed) handleMessage(text)
+                if (socketGen.get() == sGen && !closed) handleMessage(text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 socketFailed.set(true)
-                socket = null
-                ready = false
+                if (socketGen.get() != sGen) return
+                socket = null; ready = false
                 if (closed) return
                 val msg = when (response?.code) {
                     401 -> "Check your OpenAI API key."
@@ -140,39 +173,32 @@ class OpenAiRealtimeClient(
                     else -> "OpenAI Realtime connection failed."
                 }
                 if (!deferred.isCompleted) deferred.completeExceptionally(IllegalStateException(msg))
-                callbacks.onError(msg)
+                else callbacks.onError(msg)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 socketFailed.set(true)
-                socket = null
-                ready = false
-                if (!closed) callbacks.onError("Disconnected. Try again.")
+                if (socketGen.get() != sGen) return
+                socket = null; ready = false
+                if (closed) return
+                val msg = "Disconnected. Try again."
+                if (!deferred.isCompleted) deferred.completeExceptionally(IllegalStateException(msg))
+                else callbacks.onError(msg)
             }
         })
-        if (!closed && !socketFailed.get()) {
-            socket = ws
-        } else {
-            ws.close(1000, "Closed")
-        }
-        try {
-            withTimeout(GeminiLiveClient.CONNECT_TIMEOUT_MS) { deferred.await() }
-        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-            socketFailed.set(true)
-            socket?.close(1000, "Connect timeout")
-            socket = null
-            ready = false
-            throw IllegalStateException("OpenAI Realtime connection timed out. Check your network and API key.")
-        }
+        if (socketGen.get() == sGen && !closed && !socketFailed.get()) socket = ws
+        else ws.close(1000, "Closed")
     }
 
     private fun handleMessage(raw: String) {
         val e = try { JSONObject(raw) } catch (_: Exception) { return }
-        when (e.optString("type")) {
+        when (e.optStringOrNull("type")) {
             "error" -> {
-                val code = e.optJSONObject("error")?.optString("code")
+                val errObj = e.optJSONObject("error")
+                val code = errObj?.optStringOrNull("code")
                 if (code != "response_cancel_not_active") {
-                    callbacks.onError(e.optJSONObject("error")?.optString("message") ?: "OpenAI Realtime error.")
+                    pendingResponse = false; deadlineJob?.cancel()
+                    callbacks.onError(errObj?.optStringOrNull("message") ?: "OpenAI Realtime error.")
                 }
             }
             "input_audio_buffer.speech_started" -> {
@@ -186,37 +212,56 @@ class OpenAiRealtimeClient(
             }
             "response.created" -> {
                 val resp = e.optJSONObject("response")
-                if (resp?.optJSONObject("metadata")?.optString("turn") == generation.get().toString()) {
-                    currentResponseId = resp.optString("id")
+                if (resp?.optJSONObject("metadata")?.optStringOrNull("turn") == generation.get().toString()) {
+                    currentResponseId = resp.optStringOrNull("id")
                 }
             }
             "response.output_text.delta" -> {
-                if (pendingResponse && currentResponseId == e.optString("response_id")) {
-                    replyBuf.append(e.optString("delta"))
-                    callbacks.onTranscript("Skyhand", replyBuf.toString())
+                if (pendingResponse && currentResponseId == e.optStringOrNull("response_id")) {
+                    val delta = e.optStringSafe("delta")
+                    if (delta.isNotEmpty()) {
+                        val txt = synchronized(replyLock) { replyBuf.append(delta); replyBuf.toString() }
+                        callbacks.onTranscript("Skyhand", txt)
+                    }
                 }
             }
             "response.done" -> {
                 val g = generation.get()
                 val resp = e.optJSONObject("response") ?: return
-                if (resp.optJSONObject("metadata")?.optString("turn") != g.toString() || !pendingResponse) return
+                val respId = resp.optStringOrNull("id")
+                if (resp.optJSONObject("metadata")?.optStringOrNull("turn") != g.toString() || !pendingResponse) return
+                if (currentResponseId != null && respId != null && respId != currentResponseId) return
                 pendingResponse = false
-                if (resp.optString("status") != "completed") {
-                    callbacks.onError("Response interrupted.")
+                if (resp.optStringSafe("status") != "completed") {
+                    deadlineJob?.cancel()
+                    val detail = resp.optJSONObject("status_details")?.optJSONObject("error")?.optStringOrNull("message")
+                    callbacks.onError(detail ?: "Response interrupted.")
                     return
                 }
                 val output = resp.optJSONArray("output") ?: JSONArray()
                 val calls = mutableListOf<LiveFunctionCall>()
                 for (i in 0 until output.length()) {
                     val item = output.optJSONObject(i) ?: continue
-                    if (item.optString("type") == "function_call") {
-                        val args = try { JSONObject(item.optString("arguments")) } catch (_: Exception) { JSONObject() }
-                        calls.add(LiveFunctionCall(item.optString("call_id"), item.optString("name"), args))
+                    if (item.optStringOrNull("type") == "function_call") {
+                        if (item.optStringSafe("status", "completed") != "completed") {
+                            deadlineJob?.cancel()
+                            callbacks.onError("Incomplete Realtime tool call.")
+                            return
+                        }
+                        val args = try {
+                            JSONObject(item.optStringSafe("arguments"))
+                        } catch (_: Exception) {
+                            deadlineJob?.cancel()
+                            callbacks.onError("Invalid tool arguments from OpenAI Realtime.")
+                            return
+                        }
+                        calls.add(LiveFunctionCall(item.optStringSafe("call_id"), item.optStringSafe("name"), args))
                     }
                 }
                 if (calls.isEmpty()) {
                     deadlineJob?.cancel()
-                    callbacks.onReplyDone(replyBuf.toString().trim().ifEmpty { "Done" })
+                    val finalReply = synchronized(replyLock) { replyBuf.toString().trim().ifEmpty { "Done" } }
+                    callbacks.onReplyDone(finalReply)
                     return
                 }
                 if (++rounds > GeminiLiveClient.MAX_ROUNDS) {
@@ -225,35 +270,50 @@ class OpenAiRealtimeClient(
                     return
                 }
                 deadlineJob?.cancel()
-                scope.launch {
-                    toolMutex.withLock {
-                        for (c in calls) {
-                            if (closed || generation.get() != g) return@withLock
-                            if (c.name != ActionValidator.TOOL_NAME || c.id.isBlank() || !seenCallIds.add(c.id)) {
-                                callbacks.onError("Invalid or duplicate Realtime tool call.")
-                                return@withLock
-                            }
-                            val steps = try {
-                                ActionValidator.parseStepsFromJson(c.args)
-                            } catch (ex: Exception) {
-                                callbacks.onError(ex.message ?: "Invalid tool steps from OpenAI Realtime.")
-                                return@withLock
-                            }
-                            val out = try {
-                                callbacks.executeSteps(steps)
-                            } catch (ex: Exception) {
-                                "Stopped: ${ex.message}"
-                            }
-                            if (closed || generation.get() != g) return@withLock
-                            val itemObj = JSONObject()
-                                .put("type", "function_call_output")
-                                .put("call_id", c.id)
-                                .put("output", out.ifBlank { "Executed" })
-                            socket?.send(JSONObject().put("type", "conversation.item.create").put("item", itemObj).toString())
-                        }
-                        respondWithFreshScreen(g, null)
+                dispatchValidatedCalls(g, calls)
+            }
+        }
+    }
+
+    private fun dispatchValidatedCalls(g: Int, calls: List<LiveFunctionCall>) {
+        scope.launch {
+            toolMutex.withLock {
+                if (closed || generation.get() != g) return@withLock
+                // Validate EVERY call in the batch BEFORE executing call 0
+                val batchIds = HashSet<String>()
+                val parsed = mutableListOf<Pair<LiveFunctionCall, List<ActionStep>>>()
+                for (c in calls) {
+                    if (c.name != ActionValidator.TOOL_NAME || c.id.isBlank() ||
+                        c.id in seenCallIds || !batchIds.add(c.id)
+                    ) {
+                        callbacks.onError("Invalid or duplicate Realtime tool call.")
+                        return@withLock
                     }
+                    val steps = try {
+                        ActionValidator.parseStepsFromJson(c.args)
+                    } catch (ex: Exception) {
+                        callbacks.onError(ex.message ?: "Invalid tool steps from OpenAI Realtime.")
+                        return@withLock
+                    }
+                    parsed.add(c to steps)
                 }
+                for ((c, _) in parsed) seenCallIds.add(c.id)
+
+                for ((c, steps) in parsed) {
+                    if (closed || generation.get() != g) return@withLock
+                    val out = try {
+                        callbacks.executeSteps(steps)
+                    } catch (ex: Exception) {
+                        "Stopped: ${ex.message}"
+                    }
+                    if (closed || generation.get() != g) return@withLock
+                    val itemObj = JSONObject()
+                        .put("type", "function_call_output")
+                        .put("call_id", c.id)
+                        .put("output", out.ifBlank { "Executed" })
+                    socket?.send(JSONObject().put("type", "conversation.item.create").put("item", itemObj).toString())
+                }
+                respondWithFreshScreen(g, null)
             }
         }
     }
@@ -281,7 +341,7 @@ class OpenAiRealtimeClient(
         if (rounds == 0) seenCallIds.clear()
         currentResponseId = null
         pendingResponse = true
-        replyBuf = StringBuilder()
+        synchronized(replyLock) { replyBuf.setLength(0) }
         val reqResp = JSONObject()
             .put("type", "response.create")
             .put("response", JSONObject().put("metadata", JSONObject().put("turn", g.toString())))
@@ -308,6 +368,7 @@ class OpenAiRealtimeClient(
     override fun interrupt() {
         generation.incrementAndGet()
         deadlineJob?.cancel()
+        callbacks.onAudioFlush()
         if (pendingResponse) {
             socket?.send("""{"type":"response.cancel"}""")
             pendingResponse = false
@@ -315,12 +376,13 @@ class OpenAiRealtimeClient(
     }
 
     override fun close() {
-        closed = true
-        ready = false
+        closed = true; ready = false
         generation.incrementAndGet()
+        socketGen.incrementAndGet()
         deadlineJob?.cancel()
         socket?.close(1000, "User stopped")
         socket = null
+        readyDeferred?.cancel()
         scope.cancel()
     }
 }

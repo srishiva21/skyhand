@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -310,10 +311,19 @@ object UiKit {
             ).apply { topMargin = context.dp(6) }
         }
 
-    fun tabPill(context: Context, label: String, selected: Boolean, onClick: () -> Unit): TextView =
+    fun tabPill(
+        context: Context,
+        label: String,
+        selected: Boolean,
+        isLast: Boolean = false,
+        onClick: () -> Unit
+    ): TextView =
         TextView(context).apply {
             text = label
             contentDescription = label
+            isSelected = selected
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             textSize = DesignTokens.TextSizeSp.CAPTION
             gravity = Gravity.CENTER
             minimumHeight = context.dp(48)
@@ -325,7 +335,7 @@ object UiKit {
                 setColor(if (selected) DesignTokens.Color.PRIMARY else DesignTokens.Color.FILL)
             }
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = context.dp(6)
+                marginEnd = if (isLast) 0 else context.dp(6)
             }
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)

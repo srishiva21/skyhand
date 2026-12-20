@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.text.Normalizer
 import kotlin.math.ln
 
 /**
@@ -17,7 +18,9 @@ object RagBm25Engine {
     const val CHUNK_OVERLAP = 80
     const val MAX_IMPORT_BYTES = 2 * 1024 * 1024 // 2 MB guard against OOM
 
-    private val TOKEN_SPLIT_REGEX = Regex("[^\\p{L}\\p{N}]+")
+    // Include \p{M} (combining marks) so Hindi/Indic/Arabic/accented scripts are never split mid-word
+    private val TOKEN_SPLIT_REGEX = Regex("[^\\p{L}\\p{M}\\p{N}]+")
+    private val ASCII_ONLY = Regex("^[a-z0-9\\s]+$")
 
     private val STOPWORDS = setOf(
         "the", "is", "at", "which", "on", "a", "an", "and", "or", "of", "to", "in",
@@ -44,11 +47,19 @@ object RagBm25Engine {
         val content: String,
         val contentLower: String,
         val tokens: List<String>,
-        val tokenSet: Set<String>
+        val tokenSet: Set<String>,
+        val tfMap: Map<String, Int> = emptyMap()
     )
 
+    private fun isUnspacedScriptChar(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x4E00..0x9FFF || // CJK Unified Ideographs
+            code in 0x3040..0x30FF ||    // Hiragana & Katakana
+            code in 0x0E00..0x0E7F       // Thai
+    }
+
     fun tokenize(text: String): List<String> {
-        val lower = text.lowercase()
+        val lower = Normalizer.normalize(text, Normalizer.Form.NFC).lowercase()
         val raw = TOKEN_SPLIT_REGEX.split(lower)
         val out = ArrayList<String>(raw.size)
         for (tok in raw) {
@@ -56,15 +67,24 @@ object RagBm25Engine {
             val isNonLatin = tok.any { it.code > 127 }
             if ((tok.length >= 2 || isNonLatin) && tok !in STOPWORDS) {
                 out.add(tok)
+                if (tok.length > 2 && tok.any { isUnspacedScriptChar(it) }) {
+                    for (i in 0 until tok.length - 1) {
+                        if (isUnspacedScriptChar(tok[i]) || isUnspacedScriptChar(tok[i + 1])) {
+                            out.add(tok.substring(i, i + 2))
+                        }
+                    }
+                }
             }
         }
         return out
     }
 
     fun buildChunk(id: Long, source: String, content: String): IndexedChunk {
-        val srcLower = source.lowercase()
-        val contentLower = content.lowercase()
+        val srcLower = Normalizer.normalize(source, Normalizer.Form.NFC).lowercase()
+        val contentLower = Normalizer.normalize(content, Normalizer.Form.NFC).lowercase()
         val tokens = tokenize("$srcLower $contentLower")
+        val tf = HashMap<String, Int>(tokens.size)
+        for (t in tokens) tf[t] = (tf[t] ?: 0) + 1
         return IndexedChunk(
             id = id,
             source = source,
@@ -72,7 +92,8 @@ object RagBm25Engine {
             content = content,
             contentLower = contentLower,
             tokens = tokens,
-            tokenSet = tokens.toHashSet()
+            tokenSet = tf.keys,
+            tfMap = tf
         )
     }
 
@@ -103,7 +124,7 @@ object RagBm25Engine {
         docToken == queryToken || (queryToken.length >= 4 && docToken.startsWith(queryToken))
 
     fun search(docs: List<IndexedChunk>, query: String, topK: Int = 4): List<RagHit> {
-        val qLower = query.trim().lowercase()
+        val qLower = Normalizer.normalize(query.trim(), Normalizer.Form.NFC).lowercase()
         val qTokens = tokenize(qLower).distinct()
         if (qTokens.isEmpty() || docs.isEmpty()) return emptyList()
 
@@ -112,7 +133,6 @@ object RagBm25Engine {
         for (d in docs) totalTokens += d.tokens.size
         val avgLen = (totalTokens.toDouble().coerceAtLeast(1.0)) / nDocs
 
-        // Consistent DF calculation matching the exact same predicate used for TF
         val df = HashMap<String, Int>(qTokens.size)
         for (qt in qTokens) {
             var count = 0
@@ -124,6 +144,10 @@ object RagBm25Engine {
             df[qt] = count
         }
 
+        val phraseRegex = if (qLower.length >= 4 && ASCII_ONLY.matches(qLower)) {
+            Regex("(?<![a-z0-9])${Regex.escape(qLower)}(?![a-z0-9])")
+        } else null
+
         val k1 = 1.5
         val b = 0.75
         val hits = ArrayList<RagHit>()
@@ -134,9 +158,15 @@ object RagBm25Engine {
             var score = 0.0
 
             for (qt in qTokens) {
-                var tf = 0
-                for (t in doc.tokens) {
-                    if (tokenMatches(t, qt)) tf++
+                var tf = doc.tfMap[qt] ?: 0
+                if (qt.length >= 4) {
+                    for ((t, c) in doc.tfMap) {
+                        if (t != qt && t.startsWith(qt)) tf += c
+                    }
+                } else if (doc.tfMap.isEmpty()) {
+                    for (t in doc.tokens) {
+                        if (tokenMatches(t, qt)) tf++
+                    }
                 }
                 if (tf > 0) {
                     val docFreq = (df[qt] ?: 1).toDouble()
@@ -145,7 +175,11 @@ object RagBm25Engine {
                 }
             }
 
-            if (qLower.length >= 4 && doc.contentLower.contains(qLower)) score += 3.0
+            if (qLower.length >= 4) {
+                val exactHit = if (phraseRegex != null) phraseRegex.containsMatchIn(doc.contentLower)
+                else doc.contentLower.contains(qLower)
+                if (exactHit) score += 3.0
+            }
             if (qLower.length >= 3 && doc.sourceLower.contains(qLower)) score += 1.5
 
             if (score > 0.0) {

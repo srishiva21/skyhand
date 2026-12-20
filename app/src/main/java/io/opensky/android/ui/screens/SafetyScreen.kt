@@ -1,5 +1,6 @@
 package io.opensky.android.ui.screens
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -43,8 +44,25 @@ class SafetyScreen(
     private val callbacks: PermissionCallbacks,
     private val onRefresh: () -> Unit,
     private val onRestartWizard: () -> Unit,
-    private val onNotice: (String, String) -> Unit
+    private val onNotice: (String, String) -> Unit,
+    private val isStillActive: () -> Boolean = { true }
 ) {
+    private var micBtn: Button? = null
+    private var overlayBtn: Button? = null
+    private var accBtn: Button? = null
+    private var restrictedBtn: Button? = null
+    private var screenBtn: Button? = null
+    private var batteryBtn: Button? = null
+    private var notifBtn: Button? = null
+
+    private fun canShowDialog(): Boolean =
+        isStillActive() && (context as? Activity)?.let { !it.isFinishing && !it.isDestroyed } != false
+
+    private fun formatLanguageLabel(code: String): String {
+        if (code == "auto" || code.isBlank()) return "Automatic"
+        val entry = LanguagePhrases.catalog.firstOrNull { it.code.equals(code, ignoreCase = true) }
+        return if (entry != null) "${entry.label} (${entry.code})" else code
+    }
     interface PermissionCallbacks {
         fun hasMic(): Boolean
         fun hasOverlay(): Boolean
@@ -117,16 +135,19 @@ class SafetyScreen(
             engine.configStore.updateSettings { it.copy(shareControls = on) }
         })
 
-        voiceCard.addView(UiKit.secondaryButton(context, context.getString(R.string.safety_lang_btn_fmt, cfg.language)) {
+        voiceCard.addView(UiKit.secondaryButton(context, context.getString(R.string.safety_lang_btn_fmt, formatLanguageLabel(cfg.language))) {
             val codes = listOf("auto") + LanguagePhrases.catalog.map { it.code }
             val labels = (listOf("Automatic") + LanguagePhrases.catalog.map { "${it.label} (${it.code})" }).toTypedArray()
-            AlertDialog.Builder(context)
-                .setTitle(context.getString(R.string.safety_voice_title))
-                .setItems(labels) { _, which ->
-                    engine.configStore.updateSettings { it.copy(language = codes[which]) }
-                    onRefresh()
-                }
-                .show()
+            if (canShowDialog()) {
+                AlertDialog.Builder(context)
+                    .setTitle(context.getString(R.string.safety_voice_title))
+                    .setItems(labels) { _, which ->
+                        engine.configStore.updateSettings { it.copy(language = codes[which]) }
+                        engine.syncProviderMetadata()
+                        onRefresh()
+                    }
+                    .show()
+            }
         })
 
         val prefInput = UiKit.inputField(context, context.getString(R.string.safety_custom_pref_hint)).apply {
@@ -135,43 +156,24 @@ class SafetyScreen(
         voiceCard.addView(prefInput)
         voiceCard.addView(UiKit.secondaryButton(context, context.getString(R.string.safety_save_pref)) {
             engine.configStore.updateSettings { it.copy(customInstructions = prefInput.text.toString().take(3000)) }
+            engine.syncProviderMetadata()
             onNotice(context.getString(R.string.btn_ok), context.getString(R.string.safety_save_pref))
         })
         slot.addView(voiceCard)
 
-        // 3. Phone Permissions
+        // 3. Phone Permissions (updated in place by refreshPermissions() so typing in prefInput is never lost)
         val permCard = UiKit.card(context)
         permCard.addView(UiKit.heading(context, context.getString(R.string.safety_perm_title)))
-        val hasMic = callbacks.hasMic()
-        val hasOverlay = callbacks.hasOverlay()
-        val hasAcc = callbacks.hasAccessibility()
-        val hasScreen = callbacks.hasScreenVision()
-        val hasBattery = callbacks.hasBatteryUnrestricted()
-        val hasNotif = callbacks.hasNotifications()
-
-        permCard.addView(UiKit.secondaryButton(context, "${if (hasMic) "✅" else "❌"}  ${context.getString(R.string.safety_perm_mic)}") {
-            callbacks.requestRuntimePermissions()
-        })
-        permCard.addView(UiKit.secondaryButton(context, "${if (hasOverlay) "✅" else "❌"}  ${context.getString(R.string.safety_perm_overlay)}") {
-            callbacks.openOverlaySettings()
-        })
-        permCard.addView(UiKit.secondaryButton(context, "${if (hasAcc) "✅" else "❌"}  ${context.getString(R.string.safety_perm_acc)}") {
-            callbacks.openAccessibilitySettings()
-        })
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasAcc) {
-            permCard.addView(UiKit.secondaryButton(context, "🔓  ${context.getString(R.string.safety_perm_restricted)}") {
-                callbacks.openAppInfoSettings()
-            })
-        }
-        permCard.addView(UiKit.secondaryButton(context, "${if (hasScreen) "✅" else "○"}  ${context.getString(R.string.safety_perm_screen)}") {
-            callbacks.requestScreenVision()
-        })
-        permCard.addView(UiKit.secondaryButton(context, "${if (hasBattery) "✅" else "○"}  ${context.getString(R.string.safety_perm_battery)}") {
-            callbacks.openBatterySettings()
-        })
-        permCard.addView(UiKit.secondaryButton(context, "${if (hasNotif) "✅" else "○"}  ${context.getString(R.string.safety_perm_notif)}") {
-            callbacks.requestRuntimePermissions()
-        })
+        micBtn = UiKit.secondaryButton(context, "") { callbacks.requestRuntimePermissions() }.also { permCard.addView(it) }
+        overlayBtn = UiKit.secondaryButton(context, "") { callbacks.openOverlaySettings() }.also { permCard.addView(it) }
+        accBtn = UiKit.secondaryButton(context, "") { callbacks.openAccessibilitySettings() }.also { permCard.addView(it) }
+        restrictedBtn = UiKit.secondaryButton(context, "🔓  ${context.getString(R.string.safety_perm_restricted)}") {
+            callbacks.openAppInfoSettings()
+        }.also { permCard.addView(it) }
+        screenBtn = UiKit.secondaryButton(context, "") { callbacks.requestScreenVision() }.also { permCard.addView(it) }
+        batteryBtn = UiKit.secondaryButton(context, "") { callbacks.openBatterySettings() }.also { permCard.addView(it) }
+        notifBtn = UiKit.secondaryButton(context, "") { callbacks.requestRuntimePermissions() }.also { permCard.addView(it) }
+        refreshPermissions()
         permCard.addView(UiKit.secondaryButton(context, context.getString(R.string.safety_perm_assistant)) {
             callbacks.openAssistantSettings()
         })
@@ -200,16 +202,24 @@ class SafetyScreen(
         advCard.addView(toggleAdvBtn)
 
         advContent.addView(UiKit.secondaryButton(context, context.getString(R.string.safety_adv_selfcheck)) {
-            val report = buildString {
-                append("• Keystore encryption: ${if (engine.vault.isEncryptionAvailable()) "OK" else "Unavailable"}\n")
-                append("• Microphone: ${if (hasMic) "Allowed" else "Off"}\n")
-                append("• Floating bar: ${if (hasOverlay) "Allowed" else "Off"}\n")
-                append("• Accessibility: ${if (hasAcc) "Connected" else "Off"}\n")
-                append("• Screen Vision: ${if (ScreenCaptureService.latestJpeg != null) "Active" else "Off"}\n")
-                append("• Memory sections: ${engine.ragStore.countChunks()}\n")
-                append("• Saved shortcuts: ${engine.workflowStore.listNames().size}")
+            scope.launch(Dispatchers.IO) {
+                val encOk = engine.vault.isEncryptionAvailable()
+                val chunks = try { engine.ragStore.countChunks() } catch (_: Exception) { 0 }
+                val workflows = try { engine.workflowStore.listNames().size } catch (_: Exception) { 0 }
+                withContext(Dispatchers.Main) {
+                    if (!isStillActive()) return@withContext
+                    val report = buildString {
+                        append("• Keystore encryption: ${if (encOk) "OK" else "Unavailable"}\n")
+                        append("• Microphone: ${if (callbacks.hasMic()) "Allowed" else "Off"}\n")
+                        append("• Floating bar: ${if (callbacks.hasOverlay()) "Allowed" else "Off"}\n")
+                        append("• Accessibility: ${if (callbacks.hasAccessibility()) "Connected" else "Off"}\n")
+                        append("• Screen Vision: ${if (ScreenCaptureService.isRunning) "Active" else "Off"}\n")
+                        append("• Memory sections: $chunks\n")
+                        append("• Saved shortcuts: $workflows")
+                    }
+                    onNotice(context.getString(R.string.safety_adv_selfcheck), report)
+                }
             }
-            onNotice(context.getString(R.string.safety_adv_selfcheck), report)
         })
 
         lateinit var benchBtn: Button
@@ -248,5 +258,21 @@ class SafetyScreen(
 
         advCard.addView(advContent)
         slot.addView(advCard)
+    }
+
+    fun refreshPermissions() {
+        val hasMic = callbacks.hasMic()
+        val hasOverlay = callbacks.hasOverlay()
+        val hasAcc = callbacks.hasAccessibility()
+        val hasScreen = callbacks.hasScreenVision()
+        val hasBattery = callbacks.hasBatteryUnrestricted()
+        val hasNotif = callbacks.hasNotifications()
+        micBtn?.text = "${if (hasMic) "✅" else "❌"}  ${context.getString(R.string.safety_perm_mic)}"
+        overlayBtn?.text = "${if (hasOverlay) "✅" else "❌"}  ${context.getString(R.string.safety_perm_overlay)}"
+        accBtn?.text = "${if (hasAcc) "✅" else "❌"}  ${context.getString(R.string.safety_perm_acc)}"
+        restrictedBtn?.visibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasAcc) View.VISIBLE else View.GONE
+        screenBtn?.text = "${if (hasScreen) "✅" else "○"}  ${context.getString(R.string.safety_perm_screen)}"
+        batteryBtn?.text = "${if (hasBattery) "✅" else "○"}  ${context.getString(R.string.safety_perm_battery)}"
+        notifBtn?.text = "${if (hasNotif) "✅" else "○"}  ${context.getString(R.string.safety_perm_notif)}"
     }
 }

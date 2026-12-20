@@ -8,7 +8,7 @@ import java.net.URLEncoder
 
 /**
  * Exact port of opensky-main/app/gemini-wire.js supporting BOTH:
- * 1) Direct Google Gemini Live (`BidiGenerateContent` with `x-goog-api-key` header, `NON_BLOCKING`
+ * 1) Direct Google Gemini Live (`BidiGenerateContent` with `?key=` auth, `NON_BLOCKING`
  *    tool declarations, `SILENT` completion scheduling, ordered `clientContent` turns with inline JPEG,
  *    and inline JPEG attached directly inside `toolResponse.functionResponses.last().parts`).
  * 2) OpenRouter Realtime Gemini Live (`wss://openrouter.ai/api/alpha/realtime`).
@@ -34,7 +34,8 @@ data class LiveWireEvent(
     val cancelledCallIds: List<String> = emptyList(),
     val calls: List<LiveFunctionCall> = emptyList(),
     val turnDone: Boolean = false,
-    val error: Boolean = false
+    val error: Boolean = false,
+    val errorMessage: String? = null
 )
 
 interface LiveWireProtocol {
@@ -48,7 +49,7 @@ interface LiveWireProtocol {
     fun imageMessage(jpegBase64: String): String
     fun textMessages(text: String, jpegBase64: String?): List<String>
     fun toolResultMessages(
-        results: List<Triple<String, String, String>>, // (id, name, output)
+        results: List<Triple<String, String, String>>,
         jpegBase64: String?,
         finishedSilent: Boolean = false
     ): List<String>
@@ -74,14 +75,16 @@ object GeminiLiveWire {
         model: String,
         language: String = "auto",
         preferences: String = "",
-        speakReplies: Boolean = true,
+        @Suppress("UNUSED_PARAMETER") speakReplies: Boolean = true,
         overrideUrl: String? = null
     ): LiveWireProtocol = object : LiveWireProtocol {
+        private val cleanKey = ProviderCatalog.sanitizeKeyInput(apiKey)
         private val normalizedModel = if (model.startsWith("models/")) model else "models/$model"
+        // Google's BidiGenerateContent WebSocket route requires `?key=` on the upgrade URI.
         override val url: String = overrideUrl
-            ?: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-        // Send API key via header instead of query parameter to avoid URL leak in logs/errors
-        override val headers: Map<String, String> = mapOf("x-goog-api-key" to apiKey.trim())
+            ?: ("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" +
+                URLEncoder.encode(cleanKey, "UTF-8"))
+        override val headers: Map<String, String> = emptyMap()
         override val inputSampleRate: Int = 16000
         override val isDirectGoogle: Boolean = true
 
@@ -92,10 +95,9 @@ object GeminiLiveWire {
                 .put("parametersJsonSchema", ActionValidator.desktopToolSchema())
                 .put("behavior", "NON_BLOCKING")
 
-            val modalities = JSONArray().put(if (speakReplies) "AUDIO" else "AUDIO")
             val setup = JSONObject()
                 .put("model", normalizedModel)
-                .put("generationConfig", JSONObject().put("responseModalities", modalities))
+                .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO")))
                 .put(
                     "systemInstruction",
                     JSONObject().put("parts", JSONArray().put(JSONObject().put("text", livePrompt(language, preferences))))
@@ -104,17 +106,12 @@ object GeminiLiveWire {
                 .put("outputAudioTranscription", JSONObject())
                 .put(
                     "realtimeInputConfig",
-                    JSONObject().put(
-                        "automaticActivityDetection",
-                        JSONObject().put("silenceDurationMs", 280)
-                    )
+                    JSONObject().put("automaticActivityDetection", JSONObject().put("silenceDurationMs", 260))
                 )
                 .put("contextWindowCompression", JSONObject().put("slidingWindow", JSONObject()))
                 .put(
                     "sessionResumption",
-                    JSONObject().apply {
-                        if (!resumptionHandle.isNullOrBlank()) put("handle", resumptionHandle)
-                    }
+                    JSONObject().apply { if (!resumptionHandle.isNullOrBlank()) put("handle", resumptionHandle) }
                 )
                 .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(fnDecl))))
 
@@ -127,35 +124,20 @@ object GeminiLiveWire {
         override fun imageMessage(jpegBase64: String): String =
             """{"realtimeInput":{"video":{"mimeType":"image/jpeg","data":"$jpegBase64"}}}"""
 
-        /**
-         * Ordered user turn (`clientContent`) pairing exact screen image + prompt atomically
-         * so realtime audio/video streams can never reorder them.
-         */
         override fun textMessages(text: String, jpegBase64: String?): List<String> {
             val parts = JSONArray()
             if (!jpegBase64.isNullOrEmpty()) {
-                parts.put(
-                    JSONObject().put(
-                        "inlineData",
-                        JSONObject().put("mimeType", "image/jpeg").put("data", jpegBase64)
-                    )
-                )
+                parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", jpegBase64)))
             }
             parts.put(JSONObject().put("text", text))
             val turn = JSONObject().put("role", "user").put("parts", parts)
             val msg = JSONObject().put(
                 "clientContent",
-                JSONObject()
-                    .put("turns", JSONArray().put(turn))
-                    .put("turnComplete", true)
+                JSONObject().put("turns", JSONArray().put(turn)).put("turnComplete", true)
             )
             return listOf(msg.toString())
         }
 
-        /**
-         * Pairs post-action JPEG atomically inside the final functionResponse.parts,
-         * or marks completed 1-step responses as SILENT (opensky-main gemini-wire.js:70-75).
-         */
         override fun toolResultMessages(
             results: List<Triple<String, String, String>>,
             jpegBase64: String?,
@@ -174,32 +156,24 @@ object GeminiLiveWire {
                     resp.put(
                         "parts",
                         JSONArray().put(
-                            JSONObject().put(
-                                "inlineData",
-                                JSONObject().put("mimeType", "image/jpeg").put("data", jpegBase64)
-                            )
+                            JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", jpegBase64))
                         )
                     )
                 }
                 arr.put(resp)
             }
-            return listOf(
-                JSONObject()
-                    .put("toolResponse", JSONObject().put("functionResponses", arr))
-                    .toString()
-            )
+            return listOf(JSONObject().put("toolResponse", JSONObject().put("functionResponses", arr)).toString())
         }
 
         override fun parseEvent(rawJson: JSONObject): LiveWireEvent {
             val content = rawJson.optJSONObject("serverContent")
             val resumeObj = rawJson.optJSONObject("sessionResumptionUpdate")
-            val voiceAct = rawJson.optJSONObject("voiceActivity")
-            val voiceType = voiceAct?.optString("type")
+            val voiceType = rawJson.optJSONObject("voiceActivity")?.optStringOrNull("type")
 
             val cancelled = mutableListOf<String>()
             rawJson.optJSONObject("toolCallCancellation")?.optJSONArray("ids")?.let { ids ->
                 for (i in 0 until ids.length()) {
-                    val s = ids.optString(i)
+                    val s = ids.optStringSafe(i)
                     if (s.isNotEmpty()) cancelled.add(s)
                 }
             }
@@ -208,13 +182,8 @@ object GeminiLiveWire {
             rawJson.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { fcs ->
                 for (i in 0 until fcs.length()) {
                     val fc = fcs.optJSONObject(i) ?: continue
-                    calls.add(
-                        LiveFunctionCall(
-                            id = fc.optString("id"),
-                            name = fc.optString("name"),
-                            args = fc.optJSONObject("args") ?: JSONObject()
-                        )
-                    )
+                    val args = fc.optJSONObject("args") ?: return LiveWireEvent(error = true, errorMessage = "Invalid tool call arguments.")
+                    calls.add(LiveFunctionCall(id = fc.optStringSafe("id"), name = fc.optStringSafe("name"), args = args))
                 }
             }
 
@@ -222,27 +191,25 @@ object GeminiLiveWire {
             val parts = content?.optJSONObject("modelTurn")?.optJSONArray("parts")
             if (parts != null) {
                 for (i in 0 until parts.length()) {
-                    val p = parts.optJSONObject(i) ?: continue
-                    p.optJSONObject("inlineData")?.let { inline ->
-                        val mime = inline.optString("mimeType")
-                        val b64 = inline.optString("data")
-                        if (mime.startsWith("audio/pcm", ignoreCase = true) && b64.isNotEmpty()) {
-                            audioChunks.add(b64)
-                        }
-                    }
+                    val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                    val mime = inline.optStringSafe("mimeType")
+                    val b64 = inline.optStringSafe("data")
+                    if (mime.startsWith("audio/pcm", ignoreCase = true) && b64.isNotEmpty()) audioChunks.add(b64)
                 }
             }
 
-            val inputTx = content?.optJSONObject("inputTranscription")?.optString("text")?.ifEmpty { null }
-            val outputTx = content?.optJSONObject("outputTranscription")?.optString("text")?.ifEmpty { null }
+            val inputTx = content?.optJSONObject("inputTranscription")?.optStringOrNull("text")?.ifEmpty { null }
+            val outputTx = content?.optJSONObject("outputTranscription")?.optStringOrNull("text")?.ifEmpty { null }
             val turnComplete = content?.optBoolean("turnComplete", false) == true &&
-                content.optString("interactionStatus") != "IN_PROGRESS"
+                content.optStringOrNull("interactionStatus") != "IN_PROGRESS"
 
+            val errObj = rawJson.optJSONObject("error")
+            val hasErr = rawJson.optNonNull("error") != null
             return LiveWireEvent(
                 ready = rawJson.has("setupComplete"),
                 hasResumeUpdate = resumeObj != null,
                 resumableHandle = if (resumeObj?.optBoolean("resumable") == true) {
-                    resumeObj.optString("newHandle").ifBlank { null }
+                    resumeObj.optStringOrNull("newHandle")?.ifBlank { null }
                 } else null,
                 goAway = rawJson.has("goAway"),
                 speechStarted = voiceType == "ACTIVITY_START",
@@ -254,7 +221,8 @@ object GeminiLiveWire {
                 cancelledCallIds = cancelled,
                 calls = calls,
                 turnDone = turnComplete,
-                error = rawJson.has("error") && !rawJson.isNull("error")
+                error = hasErr,
+                errorMessage = errObj?.optStringOrNull("message")
             )
         }
     }
@@ -264,12 +232,13 @@ object GeminiLiveWire {
         model: String,
         language: String = "auto",
         preferences: String = "",
+        speakReplies: Boolean = true,
         overrideUrl: String? = null
     ): LiveWireProtocol = object : LiveWireProtocol {
         override val url: String = overrideUrl
             ?: ("wss://openrouter.ai/api/alpha/realtime?model=" + URLEncoder.encode(model, "UTF-8"))
         override val headers: Map<String, String> = mapOf(
-            "Authorization" to "Bearer ${apiKey.trim()}",
+            "Authorization" to "Bearer ${ProviderCatalog.sanitizeKeyInput(apiKey)}",
             "X-Title" to "Skyhand"
         )
         override val inputSampleRate: Int = 24000
@@ -282,9 +251,10 @@ object GeminiLiveWire {
                 .put("description", ActionValidator.TOOL_DESCRIPTION)
                 .put("parameters", ActionValidator.desktopToolSchema())
 
+            val modality = if (speakReplies) "audio" else "text"
             val session = JSONObject()
                 .put("type", "realtime")
-                .put("output_modalities", JSONArray().put("audio"))
+                .put("output_modalities", JSONArray().put(modality))
                 .put("instructions", livePrompt(language, preferences))
                 .put("tools", JSONArray().put(toolObj))
                 .put(
@@ -293,10 +263,7 @@ object GeminiLiveWire {
                         "input",
                         JSONObject()
                             .put("format", JSONObject().put("type", "audio/pcm").put("rate", 24000))
-                            .put(
-                                "turn_detection",
-                                JSONObject().put("type", "server_vad").put("silence_duration_ms", 260)
-                            )
+                            .put("turn_detection", JSONObject().put("type", "server_vad").put("silence_duration_ms", 260))
                     )
                 )
             return JSONObject().put("type", "session.update").put("session", session).toString()
@@ -306,13 +273,8 @@ object GeminiLiveWire {
             """{"type":"input_audio_buffer.append","audio":"$pcmBase64"}"""
 
         override fun imageMessage(jpegBase64: String): String {
-            val part = JSONObject()
-                .put("type", "input_image")
-                .put("image_url", "data:image/jpeg;base64,$jpegBase64")
-            val item = JSONObject()
-                .put("type", "message")
-                .put("role", "user")
-                .put("content", JSONArray().put(part))
+            val part = JSONObject().put("type", "input_image").put("image_url", "data:image/jpeg;base64,$jpegBase64")
+            val item = JSONObject().put("type", "message").put("role", "user").put("content", JSONArray().put(part))
             return JSONObject().put("type", "conversation.item.create").put("item", item).toString()
         }
 
@@ -320,10 +282,7 @@ object GeminiLiveWire {
             val msgs = mutableListOf<String>()
             if (!jpegBase64.isNullOrEmpty()) msgs.add(imageMessage(jpegBase64))
             val part = JSONObject().put("type", "input_text").put("text", text)
-            val item = JSONObject()
-                .put("type", "message")
-                .put("role", "user")
-                .put("content", JSONArray().put(part))
+            val item = JSONObject().put("type", "message").put("role", "user").put("content", JSONArray().put(part))
             msgs.add(JSONObject().put("type", "conversation.item.create").put("item", item).toString())
             msgs.add("""{"type":"response.create"}""")
             return msgs
@@ -336,10 +295,7 @@ object GeminiLiveWire {
         ): List<String> {
             val msgs = mutableListOf<String>()
             for ((id, _, output) in results) {
-                val item = JSONObject()
-                    .put("type", "function_call_output")
-                    .put("call_id", id)
-                    .put("output", output)
+                val item = JSONObject().put("type", "function_call_output").put("call_id", id).put("output", output)
                 msgs.add(JSONObject().put("type", "conversation.item.create").put("item", item).toString())
             }
             if (!finishedSilent) {
@@ -350,24 +306,24 @@ object GeminiLiveWire {
         }
 
         override fun parseEvent(rawJson: JSONObject): LiveWireEvent {
-            return when (rawJson.optString("type")) {
+            return when (rawJson.optStringOrNull("type")) {
                 "session.created" -> LiveWireEvent(needsSetup = true)
                 "session.updated" -> LiveWireEvent(ready = true)
                 "input_audio_buffer.speech_started" -> LiveWireEvent(speechStarted = true)
                 "input_audio_buffer.speech_stopped" -> LiveWireEvent(speechEnded = true)
                 "conversation.item.input_audio_transcription.completed" -> {
-                    val tx = rawJson.optString("transcript").ifBlank { null }
+                    val tx = rawJson.optStringOrNull("transcript")?.ifBlank { null }
                     LiveWireEvent(speechEnded = tx != null, inputTranscript = tx)
                 }
                 "response.output_audio_transcript.delta", "response.output_text.delta" ->
-                    LiveWireEvent(outputTranscript = rawJson.optString("delta").ifEmpty { null })
+                    LiveWireEvent(outputTranscript = rawJson.optStringOrNull("delta")?.ifEmpty { null })
                 "response.output_audio.delta" -> {
-                    val b64 = rawJson.optString("delta")
+                    val b64 = rawJson.optStringSafe("delta")
                     LiveWireEvent(audioPcmBase64 = if (b64.isNotEmpty()) listOf(b64) else emptyList())
                 }
                 "response.done" -> {
                     val resp = rawJson.optJSONObject("response") ?: return LiveWireEvent(error = true)
-                    when (val status = resp.optString("status")) {
+                    when (resp.optStringSafe("status")) {
                         "cancelled" -> LiveWireEvent(interrupted = true)
                         "completed" -> {
                             val out = resp.optJSONArray("output")
@@ -375,24 +331,25 @@ object GeminiLiveWire {
                             if (out != null) {
                                 for (i in 0 until out.length()) {
                                     val item = out.optJSONObject(i) ?: continue
-                                    if (item.optString("type") == "function_call" && item.optString("status") == "completed") {
-                                        val args = try { JSONObject(item.optString("arguments")) } catch (_: Exception) { JSONObject() }
-                                        calls.add(
-                                            LiveFunctionCall(
-                                                id = item.optString("call_id"),
-                                                name = item.optString("name"),
-                                                args = args
-                                            )
-                                        )
+                                    if (item.optStringOrNull("type") == "function_call") {
+                                        if (item.optStringSafe("status", "completed") != "completed") {
+                                            return LiveWireEvent(error = true, errorMessage = "Tool call did not complete.")
+                                        }
+                                        val args = try {
+                                            JSONObject(item.optStringSafe("arguments"))
+                                        } catch (_: Exception) {
+                                            return LiveWireEvent(error = true, errorMessage = "Invalid tool call JSON.")
+                                        }
+                                        calls.add(LiveFunctionCall(item.optStringSafe("call_id"), item.optStringSafe("name"), args))
                                     }
                                 }
                             }
                             if (calls.isEmpty()) LiveWireEvent(turnDone = true) else LiveWireEvent(calls = calls)
                         }
-                        else -> LiveWireEvent(error = status != "completed")
+                        else -> LiveWireEvent(error = true, errorMessage = resp.optJSONObject("status_details")?.optJSONObject("error")?.optStringOrNull("message"))
                     }
                 }
-                "error" -> LiveWireEvent(error = true)
+                "error" -> LiveWireEvent(error = true, errorMessage = rawJson.optJSONObject("error")?.optStringOrNull("message"))
                 else -> LiveWireEvent()
             }
         }
