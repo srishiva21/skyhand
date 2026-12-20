@@ -54,55 +54,32 @@ Web pages and messages on screen can contain misleading instructions aimed at AI
 
 ## Build From Source
 
-### Prerequisites
-- **JDK 17**
-- **Android SDK** with **Compile SDK 35** & Build-Tools (via Android Studio or `sdkmanager`)
-- *(Note: `local.properties` is gitignored — Android Studio generates it automatically, or create it with `sdk.dir=/path/to/Android/Sdk`.)*
+For the complete step-by-step guide (fresh setup, Windows/macOS/Linux, Android Studio, Emulator without a phone, signing a release APK, and troubleshooting), see **[BUILDING.md](BUILDING.md)**.
 
-### Option 1: Android Studio
-1. Clone `https://github.com/srishiva21/skyhand.git` and open the folder in **Android Studio**.
-2. Wait for Gradle Sync to finish (uses Gradle `8.10.2` via wrapper).
-3. Select **Build → Build Bundle(s) / APK(s) → Build APK(s)** (or click **Run ▶** on a connected Android 8.0+ phone).
-
-### Option 2: Command Line (Windows PowerShell)
-```powershell
-git clone https://github.com/srishiva21/skyhand.git
-cd skyhand
-
-# Point Gradle at your Android SDK (if ANDROID_HOME is not already set)
-Set-Content -Path local.properties -Value "sdk.dir=C:\\Users\\YOUR_USER\\AppData\\Local\\Android\\Sdk"
-
-# Run all quality gates, unit/Robolectric tests, Kover coverage & strict Lint
-.\gradlew.bat verifyFileLineBudget detekt testDebugUnitTest koverVerify lintDebug --no-daemon
-
-# Build installable Debug APK & R8-minified Release APK (<= 2.5 MB gate)
-.\gradlew.bat assembleDebug verifyApkSizeBudget --no-daemon
-```
-
-### Option 3: Command Line (macOS / Linux)
-```bash
-git clone https://github.com/srishiva21/skyhand.git
-cd skyhand
-chmod +x gradlew
-./gradlew verifyFileLineBudget detekt testDebugUnitTest koverVerify lintDebug --no-daemon
-./gradlew assembleDebug verifyApkSizeBudget --no-daemon
-```
-
-### Build Outputs & ADB Install
-- **Debug APK (ready to install)**: `app/build/outputs/apk/debug/app-debug.apk`
-- **R8 Release APK (~2.0 MB)**: `app/build/outputs/apk/release/app-release-unsigned.apk` *(unsigned unless signing env vars are set)*
-
-```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
-
-To build a **signed** release APK locally (or via GitHub Actions on tag `v*`), provide these 4 environment variables / repository secrets:
-`OPENSKY_KEYSTORE_PATH` (or `OPENSKY_KEYSTORE_BASE64` in CI), `OPENSKY_KEYSTORE_PASSWORD`, `OPENSKY_KEY_ALIAS`, and `OPENSKY_KEY_PASSWORD`.
+### Quick Build (TL;DR)
+- **Prerequisites**: **JDK 17** and **Android SDK 35** (`local.properties` with `sdk.dir=...` if `ANDROID_HOME` isn't set).
+- **Android Studio**: Open folder → wait for Gradle Sync → **Build → Build APK(s)** (or **Run ▶** on a phone/emulator).
+- **Command line (Windows PowerShell)**:
+  ```powershell
+  git clone https://github.com/srishiva21/skyhand.git
+  cd skyhand
+  .\gradlew.bat verifyFileLineBudget detekt testDebugUnitTest koverVerify lintDebug assembleDebug verifyApkSizeBudget --no-daemon
+  ```
+- **Command line (macOS / Linux)**:
+  ```bash
+  git clone https://github.com/srishiva21/skyhand.git
+  cd skyhand
+  chmod +x gradlew
+  ./gradlew verifyFileLineBudget detekt testDebugUnitTest koverVerify lintDebug assembleDebug verifyApkSizeBudget --no-daemon
+  ```
+- **Outputs**: `app/build/outputs/apk/debug/app-debug.apk` (installable right away) and `app/build/outputs/apk/release/app-release-unsigned.apk` (`~2.0 MB`, sign before installing — see [BUILDING.md](BUILDING.md#6-build-a-signed-release-apk-20-mb)).
 
 ---
 
 ## Documentation
 
+- 🛠 [Complete Build From Source Guide (incl. Emulator & Signing)](BUILDING.md)
+- 📦 [v1.2.0 Release Notes & Checksums](docs/releases/v1.2.0.md)
 - 📘 [User Guide & Voice Commands Cheat Sheet](docs/user-guide.md)
 - 🏠 [Connecting Ollama, LM Studio & Cloud Providers](docs/providers-and-ollama.md)
 - 🔧 [Android 13–15 & OEM Troubleshooting (Samsung, Xiaomi, OnePlus)](docs/oem-troubleshooting.md)
