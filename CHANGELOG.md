@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [1.2.0] - 2026-12-20
 
 ### Added
-- **Rebrand & Legal Foundation**: Rebranded to **Skyhand** (`io.skyhand.android`) with full MIT upstream attribution ([LICENSE](LICENSE), [NOTICE.md](NOTICE.md)), standalone [PRIVACY.md](PRIVACY.md), in-app Open-Source Licenses & Privacy dialogs, and Night-Sky SVG brand kit (`docs/brand/`).
+- **Rebrand & Legal Foundation**: Rebranded to **Skyhand** (`io.skyhand.android`) under **Apache-2.0** ([LICENSE](LICENSE)) with preserved upstream **MIT** attribution to Opensky ([NOTICE.md](NOTICE.md)), standalone [PRIVACY.md](PRIVACY.md), in-app Open-Source Licenses & Privacy dialogs, and Night-Sky SVG brand kit (`docs/brand/`).
 - **Accessible, Plain-Language UX**:
   - Replaced `✅ / ○` toggle buttons with native `SwitchCompat` rows and replaced the 9-button provider list with a clean dropdown.
   - Added 3 One-Tap Starter Cards on Home, actionable **Fix now** permission banners, 3-card AI mode selector in Setup, plain-text multi-line **Shortcuts** + *"Save my last command as a shortcut"*, private **Memory**, and collapsible **Advanced & diagnostics** with local key-redacted diagnostics export.

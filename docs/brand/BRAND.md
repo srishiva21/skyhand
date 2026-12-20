@@ -5,7 +5,8 @@
 - **Package ID**: `io.skyhand.android`
 - **One-line pitch**: *The open-source AI agent that operates your Android phone — any model, your key or your own server, and nothing risky without your tap.*
 - **Short tagline**: *Any AI. Your phone. Your rules.*
-- **Heritage**: Independent Android evolution and port of Opensky (MIT, © Saad Kamal and contributors).
+- **License**: Apache-2.0 (`Copyright 2026 srishiva21 and Skyhand Contributors`).
+- **Heritage**: Ported portions derive from Opensky (MIT, © 2026 Saad Kamal and Opensky contributors).
 
 ## Night-Sky Palette (`DesignTokens.Color`)
 | Token | Hex | Role |

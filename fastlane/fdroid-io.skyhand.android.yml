@@ -1,16 +1,16 @@
 Categories:
   - System
   - Navigation
-License: MIT
-AuthorName: Skyhand Contributors
-SourceCode: https://github.com/OWNER/skyhand
-IssueTracker: https://github.com/OWNER/skyhand/issues
-Changelog: https://github.com/OWNER/skyhand/blob/main/CHANGELOG.md
+License: Apache-2.0
+AuthorName: srishiva21 & Skyhand Contributors
+SourceCode: https://github.com/srishiva21/skyhand
+IssueTracker: https://github.com/srishiva21/skyhand/issues
+Changelog: https://github.com/srishiva21/skyhand/blob/main/CHANGELOG.md
 
 AutoName: Skyhand
 
 RepoType: git
-Repo: https://github.com/OWNER/skyhand.git
+Repo: https://github.com/srishiva21/skyhand.git
 
 Builds:
   - versionName: 1.2.0

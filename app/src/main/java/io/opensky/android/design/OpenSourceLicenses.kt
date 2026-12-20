@@ -5,12 +5,12 @@ package io.opensky.android.design
  */
 object OpenSourceLicenses {
     val SUMMARY_TEXT: String = """
-        Skyhand for Android (MIT License)
-        Copyright (c) 2026 Saad Kamal and Opensky contributors
-        Copyright (c) 2026 Skyhand Contributors
+        Skyhand for Android (Apache License 2.0)
+        Copyright 2026 srishiva21 and Skyhand Contributors
 
-        Upstream Credit:
-        Ported from and inspired by Opensky (MIT License) by Saad Kamal and contributors.
+        Upstream Attribution (MIT License):
+        Ported portions and the 64×32 vision-probe test image derive from Opensky.
+        Copyright (c) 2026 Saad Kamal and Opensky contributors (MIT License).
 
         Open-Source Runtime Libraries (Apache License 2.0):
         • AndroidX Core, AppCompat & Lifecycle — The Android Open Source Project
@@ -18,7 +18,7 @@ object OpenSourceLicenses {
         • Kotlin Standard Library & Coroutines — JetBrains s.r.o.
         • OkHttp & Okio — Square, Inc.
 
-        Full license text: https://www.apache.org/licenses/LICENSE-2.0
+        Full Apache-2.0 text: https://www.apache.org/licenses/LICENSE-2.0
     """.trimIndent()
 
     val PRIVACY_AND_DISCLAIMER: String = """
