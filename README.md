@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/brand/banner.svg" alt="Skyhand — Open-Source Android AI Agent" width="100%" />
+  <img src="docs/brand/banner.jpg" alt="Skyhand — Any AI. Your phone. Your rules." width="100%" />
 </p>
 
 <p align="center">
@@ -7,6 +7,10 @@
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026--35)-66D7FF?style=flat-square" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Release%20APK-~2.0%20MB%20(R8)-F3F7FF?style=flat-square" alt="APK Size ~2.0 MB" />
   <img src="https://img.shields.io/badge/UI%20Languages-EN%20%7C%20HI%20%7C%20ES%20%7C%20PT--BR%20%7C%20ID-1763E6?style=flat-square" alt="5 UI Languages" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/srishiva21/skyhand/releases/latest"><img src="https://img.shields.io/badge/Download%20APK-GitHub%20Releases-1763E6?style=for-the-badge&logo=android&logoColor=white" alt="Download Skyhand APK" /></a>
 </p>
 
 # Skyhand for Android

@@ -20,4 +20,4 @@
 
 ## Assets
 - App / Vector Logo: [logo.svg](logo.svg)
-- Social Card / README Banner (`1280×640`): [banner.svg](banner.svg)
+- Social Card / README Banner (`1344×756`, 16:9): [banner.jpg](banner.jpg)
