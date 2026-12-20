@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle horizon glow arc -->
+    <path
+        android:pathData="M24,68 L43,41 L55,55 L68,36 L84,68 Z"
+        android:fillColor="#40268BFF" />
+    <!-- Crisp ice-blue mountain peaks (Opensky brand silhouette) -->
+    <path
+        android:pathData="M24,68 L43,41 L55,55 L68,36 L84,68"
+        android:strokeColor="#FF66D7FF"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Zenith star dot -->
+    <path
+        android:pathData="M54,25 m-3.2,0 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0"
+        android:fillColor="#FFFFFFFF" />
+</vector>

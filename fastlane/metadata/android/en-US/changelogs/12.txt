@@ -1,0 +1,4 @@
+v1.2.0 — Rebranded to Skyhand (io.skyhand.android)
+• Redesigned accessible UI with native switches, provider dropdown, one-tap starters, plain-English Shortcuts & Memory, and 5 UI languages (English, Hindi, Spanish, Brazilian Portuguese, Indonesian).
+• Automatic 3-minute idle WakeLock & Wi-Fi lock release for all-day battery life.
+• Hexagonal architecture (<400 LOC per file), 25-case prompt-injection security suite, and ~1.9 MB R8 release APK.

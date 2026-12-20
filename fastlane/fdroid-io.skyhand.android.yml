@@ -1,0 +1,30 @@
+Categories:
+  - System
+  - Navigation
+License: MIT
+AuthorName: Skyhand Contributors
+SourceCode: https://github.com/OWNER/skyhand
+IssueTracker: https://github.com/OWNER/skyhand/issues
+Changelog: https://github.com/OWNER/skyhand/blob/main/CHANGELOG.md
+
+AutoName: Skyhand
+
+RepoType: git
+Repo: https://github.com/OWNER/skyhand.git
+
+Builds:
+  - versionName: 1.2.0
+    versionCode: 12
+    commit: v1.2.0
+    subdir: app
+    gradle:
+      - yes
+
+AntiFeatures:
+  NonFreeNet:
+    en-US: Optional cloud AI providers (Gemini, OpenAI, OpenRouter, DeepSeek, Vercel) can be configured with user-supplied API keys. Fully free offline mode and self-hosted Ollama servers are supported out of the box.
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 1.2.0
+CurrentVersionCode: 12

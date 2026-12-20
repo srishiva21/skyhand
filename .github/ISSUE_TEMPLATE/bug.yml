@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a crash, incorrect tap, audio issue, or permission problem on Android
+labels: ["bug"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device & Android version
+      placeholder: e.g. Pixel 7a, Android 15 / Redmi Note 12, Android 13 (MIUI)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Opensky version & provider
+      placeholder: e.g. v1.1.0, Google Gemini Live / OpenAI / Local-Only
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce (use sample data—never paste API keys or private screenshots)
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true

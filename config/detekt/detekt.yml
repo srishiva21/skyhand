@@ -1,0 +1,53 @@
+build:
+  maxIssues: 0
+
+complexity:
+  LargeClass:
+    active: true
+    threshold: 350
+  LongMethod:
+    active: false
+  ComplexCondition:
+    active: false
+  CyclomaticComplexMethod:
+    active: false
+  TooManyFunctions:
+    active: false
+  LongParameterList:
+    active: false
+  NestedBlockDepth:
+    active: false
+
+empty-blocks:
+  EmptyFunctionBlock:
+    active: true
+    ignoreOverridden: true
+
+exceptions:
+  SwallowedException:
+    active: false
+  TooGenericExceptionCaught:
+    active: false
+
+style:
+  MagicNumber:
+    active: false
+  MaxLineLength:
+    # Disabled because the codebase embeds multilingual regex tables and a 64x32 PNG test fixture
+    active: false
+  ReturnCount:
+    active: false
+  WildcardImport:
+    active: true
+  LoopWithTooManyJumpStatements:
+    active: false
+  ThrowsCount:
+    active: false
+  UseCheckOrError:
+    active: false
+  UseRequire:
+    active: false
+
+naming:
+  MatchingDeclarationName:
+    active: false

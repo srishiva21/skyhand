@@ -1,0 +1,75 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run full quality, coverage, and Lint gates before releasing
+        run: ./gradlew verifyFileLineBudget detekt testDebugUnitTest koverVerify lintDebug --no-daemon
+
+      - name: Decode release keystore from repository secrets
+        env:
+          OPENSKY_KEYSTORE_BASE64: ${{ secrets.OPENSKY_KEYSTORE_BASE64 }}
+          OPENSKY_KEYSTORE_PASSWORD: ${{ secrets.OPENSKY_KEYSTORE_PASSWORD }}
+          OPENSKY_KEY_ALIAS: ${{ secrets.OPENSKY_KEY_ALIAS }}
+          OPENSKY_KEY_PASSWORD: ${{ secrets.OPENSKY_KEY_PASSWORD }}
+        run: |
+          if [ -z "$OPENSKY_KEYSTORE_BASE64" ] || [ -z "$OPENSKY_KEYSTORE_PASSWORD" ] || [ -z "$OPENSKY_KEY_ALIAS" ] || [ -z "$OPENSKY_KEY_PASSWORD" ]; then
+            echo "All 4 release signing secrets (OPENSKY_KEYSTORE_BASE64, OPENSKY_KEYSTORE_PASSWORD, OPENSKY_KEY_ALIAS, OPENSKY_KEY_PASSWORD) are required."
+            exit 1
+          fi
+          echo "$OPENSKY_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/skyhand-release.jks"
+
+      - name: Build signed R8-minified Release APK & enforce <= 2.5 MB budget
+        env:
+          OPENSKY_KEYSTORE_PATH: ${{ runner.temp }}/skyhand-release.jks
+          OPENSKY_KEYSTORE_PASSWORD: ${{ secrets.OPENSKY_KEYSTORE_PASSWORD }}
+          OPENSKY_KEY_ALIAS: ${{ secrets.OPENSKY_KEY_ALIAS }}
+          OPENSKY_KEY_PASSWORD: ${{ secrets.OPENSKY_KEY_PASSWORD }}
+        run: |
+          VER_NAME="${GITHUB_REF_NAME#v}"
+          ./gradlew assembleRelease verifyApkSizeBudget -PversionName="$VER_NAME" --no-daemon
+
+      - name: Prepare release assets & SHA256SUMS
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/Skyhand-${TAG}-android.apk"
+          (cd release-assets && sha256sum "Skyhand-${TAG}-android.apk" > SHA256SUMS)
+          rm -f "$RUNNER_TEMP/skyhand-release.jks"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "release-assets/Skyhand-*.apk"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/Skyhand-*.apk
+            release-assets/SHA256SUMS

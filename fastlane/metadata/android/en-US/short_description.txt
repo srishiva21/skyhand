@@ -1,0 +1,1 @@
+Open-source voice & screen AI agent — local commands, any AI or Ollama, tap-to-approve safety.

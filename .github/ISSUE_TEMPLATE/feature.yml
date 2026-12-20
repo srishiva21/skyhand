@@ -1,0 +1,16 @@
+name: Feature proposal
+description: Suggest an improvement or Android integration
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Latency & safety considerations (how does it stay fast on budget phones and fail closed?)
+    validations:
+      required: true

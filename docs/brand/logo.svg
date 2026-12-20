@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="nightBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#22365F"/>
+      <stop offset="100%" stop-color="#101C3A"/>
+    </linearGradient>
+    <linearGradient id="skyWave" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#66D7FF"/>
+      <stop offset="100%" stop-color="#1763E6"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#nightBg)" stroke="#324B7D" stroke-width="4"/>
+  <!-- North Star -->
+  <path d="M128 38 L136 62 L160 70 L136 78 L128 102 L120 78 L96 70 L120 62 Z" fill="#F3F7FF"/>
+  <!-- Night-Sky Mountain / Voice Waveform -->
+  <path d="M36 184 L86 126 L122 158 L166 108 L220 184 Z" fill="url(#skyWave)" opacity="0.92"/>
+  <path d="M52 196 L204 196" stroke="#66D7FF" stroke-width="8" stroke-linecap="round"/>
+</svg>
